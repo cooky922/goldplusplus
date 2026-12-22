@@ -269,6 +269,7 @@ namespace gold {
                 case cpp: return "C++";
                 case unknown: return "";
             }
+            return "";
         }
 
         explicit operator bool() const noexcept {

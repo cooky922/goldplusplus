@@ -1,18 +1,22 @@
+ifneq ($(wildcard .env),)
+    include .env
+    export NONSTDLIB_DIR GOLDLIB_DIR
+endif
+
+# Fallbacks if .env is missing or variables aren't set
+NONSTDLIB_DIR ?= ../nonstdlib
+GOLDLIB_DIR   ?= .
+
 # Variables
 CXX_COMPILER := g++
 CXX_LINKER   := ar
 CXX_VERSION  := -std=gnu++26
 CXX_COMPILE_FLAGS := -ffold-simple-inlines \
-                     -fconstexpr-fp-except \
-                     -pedantic -Wall -m64
-DEFINES :=
-
-# Allow the path to the nonstdlib dependency to be overridden by the user
-NONSTDLIB_DIR ?= ../nonstdlib
-
-# Use relative paths for the local include and the overridable dependency path
+					 -fconstexpr-fp-except \
+					 -pedantic -Wall -m64
+DEFINES      :=
 INCLUDE_DIR  := -I$(NONSTDLIB_DIR)/include \
-                -Iinclude
+                -I$(GOLDLIB_DIR)/include
 
 CXX_COMPILE_COMMON := $(CXX_COMPILER) $(CXX_COMPILE_FLAGS) $(CXX_VERSION) $(DEFINES) $(INCLUDE_DIR)
 

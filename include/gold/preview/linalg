@@ -439,7 +439,8 @@ namespace gold::inline preview::math::linalg {
 
         // accesses diagonal entries of the matrix
         constexpr auto mf_diagonals_(this auto& self) {
-            const auto slice = std::strided_slice (0, self.size(), self.column_size() + 1);
+            const auto n = self.column_size();
+            const auto slice = std::extent_slice {.offset = 0, .extent = n, .stride = n + 1};
             return std::submdspan(self.mf_flatten_to_mdspan_(), slice);
         }
 
@@ -850,23 +851,60 @@ namespace gold::inline preview::math::linalg {
         constexpr value_type determinant() const noexcept
             requires (basic_mat::is_always_square() || Store == __linalg::storage_mode::store_dynamic)
         {
-            if constexpr (static_column_size() == 1 &&
-                          static_row_size()    == 1)
-                return m_base_[0, 0];
-            if constexpr (static_column_size() == 2 &&
-                          static_row_size()    == 2)
-                return m_base_[0, 0] * m_base_[1, 1]
-                     - m_base_[0, 1] * m_base_[1, 0];
-            else if constexpr (static_column_size() == 3 &&
-                               static_row_size()    == 3)
+            if constexpr (!basic_mat::is_always_square())
+                contract_assert(is_square());
+
+            const std::size_t n = row_size();
+
+            // Base cases
+            if (n == 0) return value_type(1);
+            if (n == 1) return m_base_[0, 0];
+            if (n == 2) return m_base_[0, 0] * m_base_[1, 1] - m_base_[0, 1] * m_base_[1, 0];
+            if (n == 3) {
                 return m_base_[0, 0] * m_base_[1, 1] * m_base_[2, 2]
                      + m_base_[0, 1] * m_base_[1, 2] * m_base_[2, 0]
                      + m_base_[0, 2] * m_base_[1, 0] * m_base_[2, 1]
                      - m_base_[0, 2] * m_base_[1, 1] * m_base_[2, 0]
                      - m_base_[0, 1] * m_base_[1, 0] * m_base_[2, 2]
                      - m_base_[0, 0] * m_base_[1, 2] * m_base_[2, 1];
-            else
-                static_assert(false, "unimplemented, wait...");
+            }
+
+            // General N x N case using the Bareiss algorithm (fraction-free Gaussian elimination)
+            // Complexity: O(n^3). Safe for integral arithmetic without truncation issues.
+            basic_mat temp = *this;
+            value_type sign = 1;
+
+            for (std::size_t k = 0; k < n - 1; ++k) {
+                // Partial pivoting to handle zeros on the diagonal
+                if (temp[k, k] == value_type(0)) {
+                    bool swapped = false;
+                    for (std::size_t i = k + 1; i < n; ++i) {
+                        if (temp[i, k] != value_type(0)) {
+                            // Swap rows
+                            for (std::size_t j = k; j < n; ++j) {
+                                std::swap(temp[k, j], temp[i, j]);
+                            }
+                            sign = -sign;
+                            swapped = true;
+                            break;
+                        }
+                    }
+                    // If the entire column is zero, the determinant is zero
+                    if (!swapped) return value_type(0);
+                }
+
+                // Row elimination
+                for (std::size_t i = k + 1; i < n; ++i) {
+                    for (std::size_t j = k + 1; j < n; ++j) {
+                        temp[i, j] = temp[k, k] * temp[i, j] - temp[i, k] * temp[k, j];
+                        if (k > 0) {
+                            // Exact division; mathematically guaranteed to have no remainder
+                            temp[i, j] /= temp[k - 1, k - 1];
+                        }
+                    }
+                }
+            }
+            return sign * temp[n - 1, n - 1];
         }
 
         /// trace

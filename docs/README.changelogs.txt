@@ -1720,3 +1720,5 @@ ADDITIONS SINCE 2022
         - lazy-evaluated symbol extraction (gold::dynlib::symbols_view)
         - can now query currently loaded modules in the current process (gold::dynlib::loaded_libraries_view)
         - removed comparison operators
+    | DECEMBER 2026
+    |
