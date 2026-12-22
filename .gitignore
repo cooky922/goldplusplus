@@ -1,3 +1,4 @@
 .env
+.vscode/*
 /lib/*
 !/lib/merge_lib_script.mri
