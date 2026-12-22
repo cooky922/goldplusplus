@@ -1,6 +1,6 @@
 // <gold/bits/__util/maybe_present_t.hpp> - gold++ library
 
-// Copyright (C) [ 2021 - 2024 ] - present Desmond Gold
+// Copyright (C) [ 2021 - 2026 ] - present Desmond Gold
 
 // note: internal header
 
@@ -19,7 +19,7 @@ namespace gold::__util {
 
     /// __util::maybe_present_or_t
     template <typename T, T DefaultConstant, bool Present = true>
-    using maybe_present_or_t = __type_pack_element<int(Present), gold::constant_t<DefaultConstant>>;
+    using maybe_present_or_t = __type_pack_element<int(Present), gold::constant_t<DefaultConstant>, T>;
 
 } // namespace gold::__util
 
