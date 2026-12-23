@@ -11,7 +11,6 @@
 #include <gold/ctype_info>
 #include <gold/demangling>
 #include <gold/dynamic_library>
-#include <gold/expected>
 #include <gold/fiber_context>
 #include <gold/format>
 #include <gold/functional>

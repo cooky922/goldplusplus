@@ -1,4 +1,5 @@
 #include <gold/bits/functional/overload.hpp>
+#include <gold/bits/constant_arg.hpp>
 
 void f(int) {}
 void f(float) {}
@@ -21,8 +22,11 @@ int main() {
     static_assert(sizeof(overloaded_fn) == 16);
 
     // TODO:
-    auto new_f = gold::make_overload(gold::non_type<static_cast<void(*)(int)>(&f)>,
-                                     gold::non_type<static_cast<void(*)(float)>(&f)>);
+    auto new_f = gold::make_overload(gold::constant_arg<static_cast<void(*)(int)>(&f)>,
+                                     gold::constant_arg<static_cast<void(*)(float)>(&f)>);
 
     static_assert(sizeof(new_f) == 1);
+
+    new_f(5);
+    new_f(1.3f);
 }
