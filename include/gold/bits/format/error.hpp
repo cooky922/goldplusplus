@@ -10,7 +10,7 @@
 #define __GOLD_BITS_FORMAT_ERROR_HPP
 
 #include <bits/exception.h>
-#include <gold/expected>
+#include <expected>
 
 namespace gold {
 
@@ -61,11 +61,11 @@ namespace gold {
         };
 
         /// __format::error_t
-        using error_t = gold::unexpected<__format::error_code>;
+        using error_t = std::unexpected<__format::error_code>;
 
         /// __format::result
         template <typename T>
-        using result = gold::expected<T, __format::error_code>;
+        using result = std::expected<T, __format::error_code>;
 
     } // namespace __format
 

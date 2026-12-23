@@ -1,6 +1,6 @@
 // <gold/preview/canvas> - gold++ library
 
-// Copyright (C) [ 2021 - 2025 ] - present Desmond Gold
+// Copyright (C) [ 2021 - 2026 ] - present Desmond Gold
 
 // note: this is only a prototype
 // note: this header targets 2D canvas
@@ -30,9 +30,9 @@
 #include <stb/stb_image_write.h>
 #endif
 
-#include <gold/expected>
 #include <gold/mdspan>
 #include <gold/bits/mdspan/index_cartesian_product.hpp>
+#include <expected>
 #include <vector>
 #include <string_view>
 #include <span>
@@ -853,7 +853,7 @@ namespace gold::inline preview::canvas {
         }
 
         /// try_load_from_file
-        static gold::expected<image, std::string_view> try_load_from_file (std::string_view filename) noexcept {
+        static std::expected<image, std::string_view> try_load_from_file (std::string_view filename) noexcept {
 
             // pre: filename.end() == '\0'
 
@@ -878,17 +878,17 @@ namespace gold::inline preview::canvas {
 
             } else {
                 // TODO:
-                return gold::unexpected<std::string_view>(::stbi_failure_reason());
+                return std::unexpected<std::string_view>(::stbi_failure_reason());
             }
 
             return std::move(result);
         }
 
         /// try_load_from_memory
-        static gold::expected<image, std::string_view> try_load_from_memory (std::span <const std::byte> buffer) noexcept {
+        static std::expected<image, std::string_view> try_load_from_memory (std::span <const std::byte> buffer) noexcept {
 
             if (buffer.empty())
-                return gold::unexpected<std::string_view>("error: loading from empty buffer");
+                return std::unexpected<std::string_view>("error: loading from empty buffer");
 
             image result;
 
@@ -913,14 +913,14 @@ namespace gold::inline preview::canvas {
 
             } else {
                 // TODO:
-                return gold::unexpected<std::string_view>(::stbi_failure_reason());
+                return std::unexpected<std::string_view>(::stbi_failure_reason());
             }
 
             return std::move(result);
         }
 
         /// try_save_as
-        gold::expected<void, std::string_view> try_save_as(std::string_view filename) const noexcept {
+        std::expected<void, std::string_view> try_save_as(std::string_view filename) const noexcept {
             if (!m_pixels_.empty() && m_width_ > 0 && m_height_ > 0) {
 
                 const std::size_t dot_at = filename.find_last_of('.');
@@ -944,7 +944,7 @@ namespace gold::inline preview::canvas {
                 }
             }
 
-            return gold::unexpected<std::string_view>("error: unable to save image");
+            return std::unexpected<std::string_view>("error: unable to save image");
         }
 
         /// size

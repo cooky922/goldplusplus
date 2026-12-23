@@ -1,6 +1,6 @@
 // <gold/pack> - gold++ library
 
-// Copyright (C) [ 2021 - 2024 ] - present Desmond Gold
+// Copyright (C) [ 2021 - 2026 ] - present Desmond Gold
 
 #pragma once
 #ifndef __GOLD_PACK
@@ -25,27 +25,15 @@ namespace gold {
     /// pack_element_at
     template <std::size_t I, typename... Ts>
         requires (I < sizeof...(Ts))
-#ifdef __cpp_pack_indexing
-    using pack_element_at = Ts ... [I];
-#else
-    using pack_element_at = __type_pack_element<I, Ts...>;
-#endif
+    using pack_element_at = Ts...[I];
 
     /// pack_at_front
     template <typename... Ts>
-#ifdef __cpp_pack_indexing
-    using pack_at_front = Ts ... [0];
-#else
-    using pack_at_front = __type_pack_element<0, Ts...>;
-#endif
+    using pack_at_front = Ts...[0];
 
     /// pack_at_back
     template <typename... Ts>
-#ifdef __cpp_pack_indexing
-    using pack_at_back = Ts ... [sizeof...(Ts) - 1];
-#else
-    using pack_at_back = __type_pack_element<sizeof...(Ts) - 1, Ts...>;
-#endif
+    using pack_at_back = Ts...[sizeof...(Ts) - 1];
 
     //// Template Utilities
     /// pack_for_each
@@ -75,9 +63,9 @@ namespace gold {
     /// pack_apply_index
     template <std::size_t N, typename F>
     [[gnu::always_inline]] inline constexpr decltype(auto) pack_apply_index(F&& f) noexcept {
-        return [&]<auto... Is>(value_seq_t<Is...>*) -> decltype(auto) {
-            return f.template operator()<std::size_t(Is)...>();
-        }(static_cast<value_seq_t<__integer_pack(N)...>*>(nullptr));
+        return [&]<std::size_t... Is>() -> decltype(auto) {
+            return f.template operator()<Is...>();
+        }.template operator()<__integer_pack(N)...>();
     }
 
     namespace __pack {
@@ -118,49 +106,122 @@ namespace gold {
 
     namespace __pack {
 
+        /// __pack::step_foldable
+        template <typename F, typename T, typename U>
+        concept step_foldable =
+            std::is_invocable_v<F&, T, U> &&
+            (!std::is_void_v<std::invoke_result_t<F&, T, U>>);
+
         /// __pack::foldable_wrapper
         template <typename F, typename T>
         struct foldable_wrapper {
-            F&  fun;
-            T   op;
-
-            using InvocableType = F;
-            using OperandType   = T;
+            F& fun;
+            T op;
 
             template <typename U>
-                requires std::is_invocable_v<F&, T, U>
-            [[gnu::always_inline]] constexpr auto operator&&(foldable_wrapper<F, U>&& other) && noexcept(std::is_nothrow_invocable_v<F&, T, U>) {
-                using ResultOperandType = std::invoke_result_t<F&, T, U>;
-                using FoldableType      = foldable_wrapper<F, ResultOperandType>;
-                return FoldableType {
-                    fun, gold::invoke(fun, static_cast<T>(op), static_cast<U>(other.op))
+            using fold_step_result = std::invoke_result_t<F&, T, U>;
+
+            template <typename U>
+                requires step_foldable<F, T, U>
+            [[gnu::always_inline]]
+            constexpr auto operator&&(foldable_wrapper<F, U>&& other) &&
+                noexcept(std::is_nothrow_invocable_v<F&, T, U>)
+            {
+                using R = fold_step_result<U>;
+                return foldable_wrapper<F, R> {
+                    fun, gold::invoke(fun, static_cast<T&&>(op), static_cast<U&&>(other.op))
                 };
             }
 
-            // helps to have a nicer error message
             template <typename U>
             void operator&&(foldable_wrapper<F, U>&&) && = delete;
+
+            // return owned values by value. Preserve references supplied by the callback.
+            [[gnu::always_inline]]
+            constexpr T take() &&
+                noexcept(std::is_nothrow_convertible_v<T&&, T>)
+                requires std::is_convertible_v<T&&, T>
+            { return static_cast<T&&>(op); }
         };
+
+        /// __pack::left_foldable
+        template <typename F, typename... Args>
+        concept left_foldable = sizeof...(Args) > 2 &&
+            requires(F& f, Args&&... args) {
+                (... && foldable_wrapper<F, Args&&>{f, static_cast<Args&&>(args)}).take();
+            };
+
+        /// __pack::nothrow_left_foldable
+        template <typename F, typename... Args>
+        concept nothrow_left_foldable = left_foldable<F, Args...> &&
+            requires(F& f, Args&&... args) {
+                { (... && foldable_wrapper<F, Args&&>{f, static_cast<Args&&>(args)}).take() } noexcept;
+            };
+
+        /// __pack::right_foldable
+        template <typename F, typename... Args>
+        concept right_foldable = sizeof...(Args) > 2 &&
+            requires(F& f, Args&&... args) {
+                (foldable_wrapper<F, Args&&>{f, static_cast<Args&&>(args)} && ...).take();
+            };
+
+        /// __pack::nothrow_right_foldable
+        template <typename F, typename... Args>
+        concept nothrow_right_foldable = right_foldable<F, Args...> &&
+            requires(F& f, Args&&... args) {
+                { (foldable_wrapper<F, Args&&>{f, static_cast<Args&&>(args)} && ...).take() } noexcept;
+            };
 
     } // namespace __pack
 
     /// pack_fold_left
-    template <typename F, typename... Args>
-        requires (sizeof...(Args) > 0)
-    [[gnu::always_inline]] inline constexpr decltype(auto) pack_fold_left(F&& f, Args&&... args) {
-        using FinalFoldable = decltype((... && __pack::foldable_wrapper<F, Args&&> { f, static_cast<Args&&>(args) }));
-        using Result        = FinalFoldable::OperandType;
-        return static_cast<Result>((... && __pack::foldable_wrapper<F, Args&&> { f, static_cast<Args&&>(args) }).op);
+    template <typename F>
+    void pack_fold_left(F&&) = delete;
+
+    template <typename F, typename T>
+    [[gnu::always_inline]]
+    inline constexpr T&& pack_fold_left(F&&, T&& op) noexcept {
+        return static_cast<T&&>(op);
     }
 
-    /// pack_fold_right
+    template <typename F, typename T, typename U>
+        requires __pack::step_foldable<F, T, U>
+    [[gnu::always_inline]]
+    inline constexpr decltype(auto) pack_fold_left(F&& f, T&& t, U&& u)
+        noexcept(std::is_nothrow_invocable_v<F&, T, U>)
+    { return gold::invoke(f, static_cast<T&&>(t), static_cast<U&&>(u)); }
+
     template <typename F, typename... Args>
-        requires (sizeof...(Args) > 0)
-    [[gnu::always_inline]] inline constexpr decltype(auto) pack_fold_right(F&& f, Args&&... args) {
-        using FinalFoldable = decltype((__pack::foldable_wrapper<F, Args&&> { f, static_cast<Args&&>(args) } && ...));
-        using Result        = FinalFoldable::OperandType;
-        return static_cast<Result>((__pack::foldable_wrapper<F, Args&&> { f, static_cast<Args&&>(args) } && ...).op);
+        requires __pack::left_foldable<F, Args...>
+    [[gnu::always_inline]]
+    inline constexpr decltype(auto) pack_fold_left(F&& f, Args&&... args)
+        noexcept(__pack::nothrow_left_foldable<F, Args...>)
+    { return (... && __pack::foldable_wrapper<F, Args&&>{f, static_cast<Args&&>(args)}).take(); }
+
+    /// pack_fold_right
+    template <typename F>
+    void pack_fold_right(F&&) = delete;
+
+    template <typename F, typename T>
+    [[gnu::always_inline]]
+    inline constexpr T&& pack_fold_right(F&&, T&& op) noexcept {
+        return static_cast<T&&>(op);
     }
+
+    template <typename F, typename T, typename U>
+        requires __pack::step_foldable<F, T, U>
+    [[gnu::always_inline]]
+    inline constexpr decltype(auto) pack_fold_right(F&& f, T&& t, U&& u)
+        noexcept(std::is_nothrow_invocable_v<F&, T, U>)
+    { return gold::invoke(f, static_cast<T&&>(t), static_cast<U&&>(u)); }
+
+    template <typename F, typename... Args>
+        requires __pack::right_foldable<F, Args...>
+    [[gnu::always_inline]]
+    inline constexpr decltype(auto) pack_fold_right(F&& f, Args&&... args)
+        noexcept(__pack::nothrow_right_foldable<F, Args...>)
+    { return (__pack::foldable_wrapper<F, Args&&>{f, static_cast<Args&&>(args)} && ...).take(); }
+
 
 } // namespace gold
 
