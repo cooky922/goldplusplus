@@ -1,8 +1,10 @@
-#include <gold/inplace_vector>
 #include <gold/bits/assume.hpp>
+#include <inplace_vector>
+
+using std::inplace_vector;
 
 consteval void test0() {
-    gold::inplace_vector<int, 10> small_vec;
+    inplace_vector<int, 10> small_vec;
     small_vec.push_back(5);
     small_vec.push_back(6);
     small_vec.push_back(1);
@@ -27,7 +29,7 @@ int main() {
     test0();
 
     // supports non-trivial type but it is no longer constexpr
-    gold::inplace_vector<A, 5> vec;
+    inplace_vector<A, 5> vec;
     vec.emplace_back();
     vec.emplace_back();
 }
