@@ -1,6 +1,6 @@
 // <gold/bits/tuples/concat.hpp> - gold++ library
 
-// Copyright (C) [ 2021 - 2023 ] - present Desmond Gold
+// Copyright (C) [ 2021 - 2026 ] - present Desmond Gold
 
 // note: internal header
 
