@@ -53,7 +53,7 @@ namespace gold::tuples {
         struct make_outer_concat_index_seq_impl {
             using type = decltype([]<std::size_t... Is>(gold::index_seq_t<Is...>) {
                 return gold::concat_value_seq<
-                    typename gold::make_index_seq_t<__tuples::decayed_tuple_size<Tuples>>::template fill<Is>
+                    typename gold::make_index_seq_t<__tuples::decayed_tuple_size<Tuples>>::template fill_t<Is>
                 ...>;
             }(gold::make_index_seq<sizeof...(Tuples)>));
         };
