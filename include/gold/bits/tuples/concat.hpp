@@ -10,108 +10,83 @@
 
 #include <tuple>
 #include <gold/bits/tuples/get.hpp>
-#include <gold/bits/sequence/value_seq.hpp>
-#include <gold/bits/sequence/type_seq.hpp>
+#include <gold/bits/__util/mini_array.hpp>
 
 namespace gold::tuples {
 
     namespace __tuples {
 
-        /// tuples::__tuples::to_type_seq_impl
-        template <typename Tuple>
-        struct to_type_seq_impl {
-            using type = decltype([]<std::size_t... Is>(gold::index_seq_t<Is...>){
-                return gold::type_seq<tuples::tuple_element_t<Is, std::remove_cvref_t<Tuple>>...>;
-            }(gold::make_index_seq<__tuples::decayed_tuple_size<Tuple>>));
+        /// __tuples::concat_size
+        template <std::size_t... Ns>
+        inline constexpr std::size_t concat_size = (0uz + ... + Ns);
+
+        /// __tuples::concat_size_map
+        template <typename... Tuples>
+        inline constexpr std::size_t concat_size_map = __tuples::concat_size<__tuples::decayed_tuple_size<Tuples>...>;
+
+        /// __tuples::index_seq_for_concat
+        template <typename... Tuples>
+        using index_seq_for_concat = std::make_index_sequence<__tuples::concat_size_map<Tuples...>>;
+
+        /// __tuples::concat_index
+        struct concat_index {
+            std::size_t outer, inner;
         };
 
-        /// tuples::__tuples::to_type_seq_t
-        template <typename Tuple>
-        using to_type_seq_t = to_type_seq_impl<Tuple>::type;
+        /// __tuples::concat_indices
+        template <std::size_t... Ns>
+        inline constexpr auto concat_indices = [] {
+            __util::mini_array<__tuples::concat_index, __tuples::concat_size<Ns...>> result {};
+            std::size_t i = 0, k = 0;
+            for (std::size_t n : __util::mini_array<std::size_t, sizeof...(Ns)>{Ns...}) {
+                for (std::size_t j = 0; j < n; ++j)
+                    result[k++] = {i, j};
+                ++i;
+            }
+            return result;
+        }();
 
-        /// tuples::__tuples::concat_result
+        /// __tuples::concat_indices_map
         template <typename... Tuples>
-        struct concat_result {
-            using type = typename decltype([]{
-                if constexpr (sizeof...(Tuples) == 0)
-                    return gold::empty_type_seq;
-                else
-                    return gold::concat_type_seq<__tuples::to_type_seq_t<Tuples>...>;
-            }())::template unpack<std::tuple>;
-        };
+        inline constexpr auto& concat_indices_map = __tuples::concat_indices<__tuples::decayed_tuple_size<Tuples>...>;
 
-        /// tuples::__tuples::concat_result_t
+        /// __tuples::concat_element_t
+        template <std::size_t K, typename... Tuples>
+        using concat_element_t = tuples::tuple_element_t<
+            __tuples::concat_indices_map<Tuples...>[K].inner,
+            std::remove_cvref_t<Tuples...[__tuples::concat_indices_map<Tuples...>[K].outer]>
+        >;
+
+        /// __tuples::concat_result_impl
+        template <typename... Tuples, std::size_t... Ks>
+        auto concat_result_impl(std::index_sequence<Ks...>)
+            -> std::tuple<__tuples::concat_element_t<Ks, Tuples...>...>;
+
+        /// __tuples::concat_result_t
         template <typename... Tuples>
-        using concat_result_t = concat_result<Tuples...>::type;
+        using concat_result_t = decltype(__tuples::concat_result_impl<Tuples...>(__tuples::index_seq_for_concat<Tuples...>()));
 
     } // namespace __tuples
 
     namespace __cpo_access {
 
-        /// tuples::__cpo_access::make_outer_concat_index_seq_impl
-        template <typename... Tuples>
-        struct make_outer_concat_index_seq_impl {
-            using type = decltype([]<std::size_t... Is>(gold::index_seq_t<Is...>) {
-                return gold::concat_value_seq<
-                    typename gold::make_index_seq_t<__tuples::decayed_tuple_size<Tuples>>::template fill_t<Is>
-                ...>;
-            }(gold::make_index_seq<sizeof...(Tuples)>));
-        };
-
-        /// tuples::__cpo_access::make_outer_concat_index_seq_t
-        template <typename... Tuples>
-        using make_outer_concat_index_seq_t = make_outer_concat_index_seq_impl<Tuples...>::type;
-
-        /// tuples::__cpo_access::make_inner_concat_index_seq_t
-        template <typename... Tuples>
-        using make_inner_concat_index_seq_t = gold::concat_value_seq_t<
-            gold::make_index_seq_t<__tuples::decayed_tuple_size<Tuples>>...
-        >;
-
-        /// tuples::__cpo_access::concat_impl
-        template <typename R, std::size_t... Os, std::size_t... Is, typename Tuples>
-        constexpr R concat_impl(gold::value_seq_t<Os...>, gold::value_seq_t<Is...>, Tuples tuples)
-            noexcept(noexcept(R { tuples::get<Is>(tuples::get<Os>(std::move(tuples)))... }))
-        {
-            return R { tuples::get<Is>(tuples::get<Os>(std::move(tuples)))... };
-        }
-
-        /// tuples::__cpo_access::concat_fn
+        /// __cpo_access::concat_fn
         struct concat_fn {
           private:
-            template <typename... Tuples>
-            static consteval bool s_noexcept_() {
-                using R = __tuples::concat_result_t<Tuples...>;
-                if constexpr (sizeof...(Tuples) == 0) {
-                    return std::is_nothrow_default_constructible_v<R>;
-                } else {
-                    using OuterIdxSeq = make_outer_concat_index_seq_t<Tuples...>;
-                    using InnerIdxSeq = make_inner_concat_index_seq_t<Tuples...>;
-                    return noexcept(__cpo_access::concat_impl<R>(
-                        OuterIdxSeq{},
-                        InnerIdxSeq{},
-                        std::forward_as_tuple(std::declval<Tuples>()...)
-                    ));
-                }
-            }
+            template <std::size_t... Ks, typename... Tuples,
+                      auto& Map  = __tuples::concat_indices_map<Tuples...>,
+                      typename R = __tuples::concat_result_t<Tuples...>>
+            static constexpr auto call(std::index_sequence<Ks...>, Tuples&&... ops)
+                noexcept(noexcept(R{tuples::get<Map[Ks].inner>(std::forward<Tuples...[Map[Ks].outer]>(ops...[Map[Ks].outer]))...}))
+            -> decltype(R{tuples::get<Map[Ks].inner>(std::forward<Tuples...[Map[Ks].outer]>(ops...[Map[Ks].outer]))...})
+            { return R{tuples::get<Map[Ks].inner>(std::forward<Tuples...[Map[Ks].outer]>(ops...[Map[Ks].outer]))...}; }
 
           public:
-            template <gold::tuples::tuple_like... Tuples>
-            static constexpr __tuples::concat_result_t<Tuples...> operator()(Tuples&&... tuples) noexcept(s_noexcept_<Tuples...>()) {
-                using R = __tuples::concat_result_t<Tuples...>;
-                if constexpr (sizeof...(Tuples) == 0) {
-                    return R {};
-                } else {
-                    using OuterIdxSeq = make_outer_concat_index_seq_t<Tuples...>;
-                    using InnerIdxSeq = make_inner_concat_index_seq_t<Tuples...>;
-                    return __cpo_access::concat_impl<R>(
-                        OuterIdxSeq{},
-                        InnerIdxSeq{},
-                        std::forward_as_tuple(std::forward<Tuples>(tuples)...)
-                    );
-                }
-            }
-
+            template <tuples::tuple_like... Tuples, typename Seq = __tuples::index_seq_for_concat<Tuples...>>
+            static constexpr auto operator()(Tuples&&... ops)
+                noexcept(noexcept(call(Seq(), std::forward<Tuples>(ops)...)))
+            -> decltype(call(Seq(), std::forward<Tuples>(ops)...))
+            { return call(Seq(), std::forward<Tuples>(ops)...); }
         };
 
     } // namespace __cpo_access

@@ -13,6 +13,8 @@
 #include <gold/bits/tuples/get.hpp>
 #include <gold/bits/tuples/concepts.hpp>
 #include <gold/bits/__util/uneval.hpp>
+#include <gold/bits/sequence/make_integer_seq.hpp>
+
 
 namespace gold::tuples {
 
