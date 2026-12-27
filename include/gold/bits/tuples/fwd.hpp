@@ -1,6 +1,6 @@
 // <gold/bits/tuples/fwd.hpp> - gold++ library
 
-// Copyright (C) [ 2021 - 2024 ] - present Desmond Gold
+// Copyright (C) [ 2021 - 2026 ] - present Desmond Gold
 
 // note: internal header
 
@@ -23,6 +23,21 @@ namespace gold::tuples {
     /// tuples::enable_array_like
     template <typename>
     inline constexpr bool enable_array_like = false;
+
+    namespace __tuples {
+
+        /// __tuples::min_size
+        template <std::size_t... Sizes>
+        inline constexpr std::size_t min_size = 0uz;
+
+        template <std::size_t First, std::size_t... Rest>
+        inline constexpr std::size_t min_size<First, Rest...> = [] {
+            auto n = First;
+            ((n = Rest < n ? Rest : n), ...);
+            return n;
+        }();
+
+    } // namespace __tuples
 
 } // namespace gold::tuples
 

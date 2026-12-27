@@ -16,14 +16,6 @@ namespace gold::tuples {
 
     namespace __tuples {
 
-        /// __tuples::min_size
-        template <std::size_t First, std::size_t... Rest>
-        inline constexpr std::size_t min_size = [] {
-            auto n = First;
-            ((n = Rest < n ? Rest : n), ...);
-            return n;
-        }();
-
         /// __tuples::index_seq_for_zip
         template <typename... Tuples>
         using index_seq_for_zip = std::make_index_sequence<__tuples::min_size<__tuples::decayed_tuple_size<Tuples>...>>;
