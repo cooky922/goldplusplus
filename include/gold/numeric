@@ -8,5 +8,6 @@
 
 #include <gold/bits/numeric/integer_division.hpp>
 #include <gold/bits/numeric/round_multiple.hpp>
+#include <gold/bits/numeric/fp_comparison.hpp>
 
 #endif // __GOLD_NUMERIC
