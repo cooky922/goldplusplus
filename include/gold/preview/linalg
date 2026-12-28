@@ -1,6 +1,6 @@
 // <gold/preview/linalg> - gold++ library
 
-// Copyright (C) [ 2021 - 2025 ] - present Desmond Gold
+// Copyright (C) [ 2021 - 2026 ] - present Desmond Gold
 
 // note: this is only a prototype
 // note: this header targets linear algebra interface
@@ -9,42 +9,53 @@
 #ifndef __GOLD_PREVIEW_LINALG
 #define __GOLD_PREVIEW_LINALG
 
-#include <gold/mdspan>
-#include <gold/mdarray>
-#include <gold/basic_types>
-#include <gold/bits/concepts/types.hpp>
-#include <gold/bits/algo/copy.hpp>
+#include <array>
 #include <cmath>
+#include <concepts>
+#include <limits>
+#include <mdspan>
+#include <span>
+#include <type_traits>
+#include <utility>
+#include <vector>
+#include <bits/stl_algobase.h>
+#include <bits/functexcept.h>
+#include <bits/simd_loadstore.h> // std::simd::vec and load/store only
+#include <bits/simd_mask_reductions.h>
+#include <gold/basic_types>
+#include <gold/bits/functional/invoke.hpp>
 
 //// Namespace Setups
 namespace gold::inline preview {
+
     // main namespace
     namespace math::linalg {}
+
     // shortcut namespace
     namespace linalg = math::linalg;
+
 } // gold::inline preview
 
 //// Main Interface
 namespace gold::inline preview::math::linalg {
 
-    /// linalg::inplace_static_fill[_t]
+    // inplace_static_fill[_t]
     struct inplace_static_fill_t { explicit inplace_static_fill_t() = default; };
     inline constexpr inplace_static_fill_t inplace_static_fill {};
 
-    /// linalg::inplace_dynamic_fill[_t]
+    // inplace_dynamic_fill[_t]
     struct inplace_dynamic_fill_t { explicit inplace_dynamic_fill_t() = default; };
     inline constexpr inplace_dynamic_fill_t inplace_dynamic_fill {};
 
+    // NOTE:
+    // - Complexity notation uses n coordinates or an m x n matrix.
+    // - Space includes owned results and temporaries, excluding caller inputs.
     namespace __linalg {
-
-        /// __linalg::storage_mode
-        enum class storage_mode : bool
-        { store_static, store_dynamic };
 
         /// __linalg::numeric_element
         template <typename T>
         concept numeric_element = std::is_arithmetic_v<T>
-                               && std::is_signed_v<T>;
+                               && std::is_signed_v<T> && std::same_as<T, std::remove_cv_t<T>>;
 
         /// __linalg::all_static_or_all_dynamic
         template <std::size_t R, std::size_t C>
@@ -63,10 +74,68 @@ namespace gold::inline preview::math::linalg {
             (R != 0) && (C != 0) &&
             all_static_or_all_dynamic<R, C>;
 
-        /// __linalg::as_nested_view [TODO]
-        // unflatten mdspan into nested ranges
-        template <typename>
-        struct as_nested_view {};
+        // __linalg::checked_size
+        // - Validate and multiply extents
+        // - input(s): r and c
+        // - output(s): element count
+        constexpr auto checked_size(std::size_t r, std::size_t c = 1) {
+            if (!r || !c)
+                std::__throw_invalid_argument("linalg: empty extent");
+            if (r > std::size_t(-1) / c)
+                std::__throw_length_error("linalg: extent product overflow");
+            return r * c;
+        }
+
+        template <typename T, std::size_t N>
+        using storage_t = std::conditional_t<N == std::dynamic_extent, std::vector<T>, std::array<T, N>>;
+
+        // __linalg::multiply
+        // - Accumulate a blocked matrix product
+        // - input(s): row-major A(m, k), B(k, n), destination out(m, n) and dimensions
+        // - output(s): updated destination
+        // - constraints: products convertible to F
+        // - pre: valid buffers, destination disjoint from inputs
+        // - post: out += A * B, scalar path during constant evaluation
+        // - time complexity: O(mkn)
+        // - space complexity: O(1)
+        template <typename F, typename A, typename B>
+        constexpr void multiply(const A* a, const B* b, F* out,
+                                std::size_t m, std::size_t k, std::size_t n) {
+            if consteval {
+                for (std::size_t i = 0; i < m; ++i)
+                    for (std::size_t t = 0; t < k; ++t)
+                        for (std::size_t j = 0; j < n; ++j)
+                            out[i * n + j] += F(a[i * k + t]) * b[t * n + j];
+                return;
+            }
+            // Conservative tile sizes. The scalar tail also handles mixed RHS types.
+            constexpr std::size_t tile = sizeof(F) <= 4 ? 64 : 32;
+            for (std::size_t ii = 0; ii < m; ii += tile)
+                for (std::size_t tt = 0; tt < k; tt += tile)
+                    for (std::size_t jj = 0; jj < n; jj += tile) {
+                        const auto end = std::min(jj + tile, n);
+                        for (auto i = ii; i < std::min(ii + tile, m); ++i) {
+                            F* dst = out + i * n;
+                            for (auto t = tt; t < std::min(tt + tile, k); ++t) {
+                                const F x = F(a[i * k + t]);
+                                const auto src = b + t * n;
+                                auto j = jj;
+                                if constexpr (std::same_as<F, B> &&
+                                              (std::same_as<F, float> || std::same_as<F, double>)) {
+                                    using V = std::simd::vec<F>;
+                                    constexpr std::ptrdiff_t width = V::size();
+                                    const V factor(x);
+                                    for (; j + width <= end; j += width) {
+                                        auto y = std::simd::unchecked_load<V>(src + j, width);
+                                        auto z = std::simd::unchecked_load<V>(dst + j, width);
+                                        std::simd::unchecked_store(z + factor * y, dst + j, width);
+                                    }
+                                }
+                                for (; j < end; ++j) dst[j] += x * src[j];
+                            }
+                        }
+                    }
+        }
 
     } // namespace __linalg
 
@@ -99,6 +168,14 @@ namespace gold::inline preview::math::linalg {
     using vec_4i = vec_4<int>;
     using vec_4f = vec_4<float>;
     using vec_4d = vec_4<double>;
+
+    /// linalg::vec_7
+    template <typename T>
+    using vec_7 = basic_vec<T, 7>;
+
+    using vec_7i = vec_7<int>;
+    using vec_7f = vec_7<float>;
+    using vec_7d = vec_7<double>;
 
     /// linalg::basic_mat [fwd]
     template <typename T, std::size_t R = std::dynamic_extent,
@@ -133,7 +210,6 @@ namespace gold::inline preview::math::linalg {
 
 } // namespace gold::inline preview::math::linalg
 
-//// linalg::basic_vec
 namespace gold::inline preview::math::linalg {
 
     /// linalg::basic_vec
@@ -141,783 +217,1696 @@ namespace gold::inline preview::math::linalg {
         requires __linalg::numeric_element<T> &&
                  __linalg::valid_size_for_vec<N>
     class basic_vec {
-      private:
-        using StorageType =
-            gold::mdarray<T, std::extents<std::size_t, N>>;
+        static constexpr bool has_dynamic_storage = N == std::dynamic_extent;
+        __linalg::storage_t<T, N> m_base_ {};
 
-        static constexpr __linalg::storage_mode Store =
-            N == std::dynamic_extent ?
-            __linalg::storage_mode::store_dynamic :
-            __linalg::storage_mode::store_static;
-
-        // data member
-        StorageType m_base_;
-
-        // make them usable as range
-        constexpr auto mf_as_span_() -> std::span<T>
-        { return std::span<T>(m_base_.container_data(), m_base_.container_size()); }
-
-        constexpr auto mf_as_span_() const -> std::span<const T>
-        { return std::span<const T>(m_base_.container_data(), m_base_.container_size()); }
-
-      public:
-        //// member types
-        using value_type      = std::remove_cv_t<T>;
-        using reference       = T&;
-        using const_reference = const T&;
-
-        //// constructors
-        /// for all statics
-        constexpr basic_vec() noexcept
-            requires (Store == __linalg::storage_mode::store_static)
-        : basic_vec (inplace_static_fill, 0) {}
-
-        template <typename... Elements>
-            requires (Store == __linalg::storage_mode::store_static) &&
-                     (N == sizeof...(Elements) && sizeof...(Elements) > 0)
-        constexpr basic_vec(Elements... elems) noexcept
-        : m_base_(typename StorageType::extents_type {},
-                  typename StorageType::container_type { elems ... }) {}
-
-        // deleted ctor. (mismatch size)
-        template <typename... Elements>
-            requires (Store == __linalg::storage_mode::store_static) &&
-                     (N != sizeof...(Elements) && sizeof...(Elements) > 0)
-        constexpr basic_vec(Elements... elems) = delete ("mismatched vector size");
-
-        template <typename Element = T>
-            requires (Store == __linalg::storage_mode::store_static)
-        constexpr basic_vec(inplace_static_fill_t, const Element& fill_value) noexcept
-        : m_base_(typename StorageType::extents_type {}, static_cast<T>(fill_value)) {}
-
-        /// for all dynamics
-        constexpr basic_vec()
-            requires (Store == __linalg::storage_mode::store_dynamic)
-        = delete;
-
-        template <typename... Elements>
-            requires (Store == __linalg::storage_mode::store_dynamic) &&
-                     (sizeof...(Elements) > 0)
-        constexpr basic_vec(Elements... elems)
-        : m_base_ (typename StorageType::extents_type { sizeof...(elems) },
-                   typename StorageType::container_type { elems ... } ) {}
-
-        constexpr basic_vec(inplace_dynamic_fill_t, std::size_t n)
-            requires (Store == __linalg::storage_mode::store_dynamic)
-        : m_base_ (typename StorageType::extents_type { n },
-                   typename StorageType::container_type (n)) { /* pre: n != 0 */ }
-
-        template <typename Element = T>
-            requires (Store == __linalg::storage_mode::store_dynamic)
-        constexpr basic_vec(inplace_dynamic_fill_t, std::size_t n, const Element& fill_value)
-        : m_base_ (typename StorageType::extents_type { n },
-                   typename StorageType::container_type (n, static_cast<T>(fill_value))) { /* pre: n != 0 */ }
-
-        /// conversion from all-static to all-dynamic vector
-        template <std::size_t P, typename U = T>
-            requires (basic_vec<U, P>::Store == __linalg::storage_mode::store_static) &&
-                     (Store == __linalg::storage_mode::store_dynamic) &&
-                      std::convertible_to<U, T>
-        constexpr basic_vec(const basic_vec<U, P>& other)
-        : basic_vec(inplace_dynamic_fill, other.size()) {
-            auto source_span = other.mf_as_span_();
-            auto target_span = mf_as_span_();
-            __algo::copy(source_span, target_span.data());
+        // mf_check_
+        // - Check matching shapes
+        constexpr void mf_check_(const basic_vec& rhs) const {
+            if (size() != rhs.size())
+                std::__throw_invalid_argument("linalg: vector lengths differ");
         }
 
-        /// conversion from all-dynamic to all-static vector [deleted]
-        template <std::size_t P, typename U = T>
-            requires (basic_vec<U, P>::Store == __linalg::storage_mode::store_dynamic) &&
-                     (Store == __linalg::storage_mode::store_static)
-        basic_vec(const basic_vec<U, P>&)
-        = delete;
+      public:
+        using value_type = T;
+        using real_type = std::conditional_t<std::integral<T>, double, T>;
+        using tolerance_type = long double;
 
-        /// defaulted copy ctor. and assignments
-        basic_vec(const basic_vec&) = default;
-        basic_vec& operator=(const basic_vec&) = default;
+        // Relative cutoff for numerical comparisons. Exact equality is unchanged.
+        static constexpr tolerance_type default_tolerance =
+            64.L * std::numeric_limits<real_type>::epsilon();
+        using reference = T&;
+        using const_reference = const T&;
 
-        //// observers & accessors
-        /// static_size
-        static consteval std::size_t static_size()
-        { return N; }
+        // basic_vec
+        // - Construct a vector
+        // - output(s): n vector
+        // - constraints: fixed extent
+        // - pre: none
+        // - post: all entries are zero
+        // - time complexity: O(n)
+        // - space complexity: O(n)
+        constexpr basic_vec() requires (!has_dynamic_storage) = default;
 
-        /// size
-        constexpr std::size_t size() const
-        { return m_base_.extent(0); }
+        // basic_vec
+        // - Construct a vector
+        // - input(s): entries in storage order
+        // - output(s): n vector
+        // - constraints: convertible values matching the fixed size or nonempty dynamic pack
+        // - pre: representable conversions
+        // - post: entries retain argument order
+        // - time complexity: O(n)
+        // - space complexity: O(n)
+        template <typename... U>
+            requires (sizeof...(U) > 0 && (has_dynamic_storage || sizeof...(U) == N) && (std::convertible_to<U, T> && ...))
+        constexpr basic_vec(U... x) noexcept(!has_dynamic_storage) : m_base_ { static_cast<T>(x)... } {}
 
-        /// operator[]
-        constexpr decltype(auto) operator[](this auto& self, std::size_t i)
-        { return self.m_base_[i]; }
+        // basic_vec
+        // - Construct a vector
+        // - input(s): fill tag and x
+        // - output(s): n vector
+        // - constraints: fixed extent
+        // - pre: none
+        // - post: every entry equals x
+        // - time complexity: O(n)
+        // - space complexity: O(n)
+        constexpr basic_vec(inplace_static_fill_t, T x) noexcept requires (!has_dynamic_storage) {
+            m_base_.fill(x);
+        }
 
-        /// get_mdspan
-        constexpr auto get_mdspan() -> StorageType::mdspan_type
-        { return m_base_.to_mdspan(); }
+        // basic_vec
+        // - Construct a vector
+        // - input(s): fill tag, dimensions and optional value
+        // - output(s): n vector
+        // - constraints: dynamic storage
+        // - pre: positive representable size
+        // - post: every entry equals x
+        // - time complexity: O(n)
+        // - space complexity: O(n)
+        constexpr basic_vec(inplace_dynamic_fill_t, std::size_t n, T x = {}) requires has_dynamic_storage
+        : m_base_(__linalg::checked_size(n), x) {}
 
-        constexpr auto get_mdspan() const -> StorageType::const_mdspan_type
-        { return m_base_.to_mdspan(); }
+        // basic_vec
+        // - Construct a vector
+        // - input(s): source vector
+        // - output(s): n vector
+        // - constraints: compatible fixed extents or dynamic destination
+        // - pre: values convertible without range errors
+        // - post: shape preserved, entries converted to T
+        // - time complexity: O(n)
+        // - space complexity: O(n)
+        template <typename U, std::size_t P>
+            requires (has_dynamic_storage || N == P)
+        constexpr explicit(N == P) basic_vec(const basic_vec<U, P>& x) {
+            if constexpr (has_dynamic_storage)
+                m_base_.resize(x.size());
+            for (std::size_t i = 0; i < size(); ++i)
+                m_base_[i] = static_cast<T>(x[i]);
+        }
 
-        /// conversion to another type
-        template <std::convertible_to<T> U>
-        constexpr explicit operator basic_vec<U, N>(this const basic_vec& self) {
-            basic_vec<U, N> result = [&] {
-                if constexpr (Store == __linalg::storage_mode::store_dynamic)
-                    return basic_vec<U, N>(inplace_dynamic_fill, self.size());
-                else
-                    return basic_vec<U, N>();
+        // static_size
+        static consteval std::size_t static_size() { return N; }
+
+        // size
+        constexpr std::size_t size() const noexcept { return m_base_.size(); }
+
+        // operator[]
+        // - Access one element without bounds checks
+        constexpr T& operator[](std::size_t i) noexcept { return m_base_[i]; }
+        constexpr const T& operator[](std::size_t i) const noexcept { return m_base_[i]; }
+
+        // get_mdspan
+        // - Borrow the underlying storage
+        // - output(s): rank-one mdspan
+        // - time complexity: O(1)
+        // - space complexity: O(1)
+        constexpr auto get_mdspan() noexcept {
+            return std::mdspan<T, std::extents<std::size_t, N>>(m_base_.data(), size());
+        }
+        constexpr auto get_mdspan() const noexcept {
+            return std::mdspan<const T, std::extents<std::size_t, N>>(m_base_.data(), size());
+        }
+
+        // dot
+        // - Accumulate products in index order
+        // - input(s): two vectors
+        // - output(s): T
+        // - constraints: compatible lengths
+        // - pre: equal lengths and representable arithmetic
+        // - post: operands unchanged
+        // - time complexity: O(n)
+        // - space complexity: O(1)
+        constexpr T dot(const basic_vec& rhs) const {
+            mf_check_(rhs);
+            T sum {};
+            for (std::size_t i = 0; i < size(); ++i)
+                sum += m_base_[i] * rhs[i];
+            return sum;
+        }
+
+        // cross
+        // - Compute the oriented cross product
+        // - input(s): two vectors
+        // - output(s): same-length T vector
+        // - constraints: extent 3, 7 or dynamic
+        // - pre: equal lengths of 3 or 7 and representable arithmetic
+        // - post: 7D orientation uses (i, i + 1, i + 3) modulo 7
+        // - time complexity: O(1)
+        // - space complexity: O(1)
+        constexpr basic_vec cross(const basic_vec& rhs) const requires (N == 3 || N == 7 || has_dynamic_storage) {
+            if (size() != rhs.size() || (size() != 3 && size() != 7))
+                std::__throw_invalid_argument("linalg: cross requires equal lengths of 3 or 7");
+            basic_vec out = [&] {
+                if constexpr (has_dynamic_storage) return basic_vec(inplace_dynamic_fill, size());
+                else return basic_vec {};
+            }();
+            auto add = [&](std::size_t i, std::size_t j, std::size_t k) {
+                out[i] += m_base_[j] * rhs[k] - m_base_[k] * rhs[j];
+                out[j] += m_base_[k] * rhs[i] - m_base_[i] * rhs[k];
+                out[k] += m_base_[i] * rhs[j] - m_base_[j] * rhs[i];
             };
-            for (std::size_t i = 0; i < result.size(); ++i)
-                result[i] = static_cast<U>(self[i]);
+            if (size() == 3)
+                add(0, 1, 2);
+            else
+                for (std::size_t i = 0; i < 7; ++i)
+                    add(i, (i + 1) % 7, (i + 3) % 7);
+            return out;
+        }
+
+        // norm
+        // - Compute a scaled Euclidean length
+        // - output(s): real_type
+        // - constraints: signed arithmetic elements
+        // - pre: none
+        // - post: zero vector gives zero
+        // - time complexity: O(n)
+        // - space complexity: O(1)
+        constexpr auto norm() const {
+            using F = real_type;
+            F scale {}, sum {};
+            for (auto x : m_base_) {
+                F a = std::abs(F(x));
+                if (!std::isfinite(a))
+                    return a;
+                if (a > scale) {
+                    F q = scale / a;
+                    sum = 1 + sum * q * q;
+                    scale = a;
+                } else if (a) {
+                    F q = a / scale;
+                    sum += q * q;
+                }
+            }
+            return scale * std::sqrt(sum);
+        }
+
+        // normalized
+        // - Normalize by scaled Euclidean length
+        // - output(s): vector of real_type
+        // - constraints: signed arithmetic elements
+        // - pre: finite nonzero vector
+        // - post: unit length within rounding error
+        // - time complexity: O(n)
+        // - space complexity: O(n)
+        constexpr auto normalized() const {
+            basic_vec<real_type, N> out(*this);
+            out.set_normalized();
+            return out;
+        }
+
+        // set_normalized
+        // - Normalize by scaled Euclidean length
+        // - output(s): *this by reference
+        // - constraints: floating-point T
+        // - pre: finite nonzero vector
+        // - post: unit length within rounding error
+        // - time complexity: O(n)
+        // - space complexity: O(1)
+        constexpr basic_vec& set_normalized() requires std::floating_point<T> {
+            T scale {};
+            for (T x : m_base_) {
+                if (!std::isfinite(x))
+                    std::__throw_domain_error("linalg: nonfinite vector");
+                scale = std::max(scale, std::abs(x));
+            }
+            if (!scale) std::__throw_domain_error("linalg: zero direction");
+            T sum {};
+            for (auto& x : m_base_) {
+                x /= scale;
+                sum += x * x;
+            }
+            const T length = std::sqrt(sum);
+            for (auto& x : m_base_) x /= length;
+            return *this;
+        }
+
+        // projected_onto
+        // - Project onto a line through the origin
+        // - input(s): axis
+        // - output(s): common real vector
+        // - constraints: compatible extents
+        // - pre: finite equal-length vectors and nonzero axis
+        // - post: result parallel to axis
+        // - time complexity: O(n)
+        // - space complexity: O(n)
+        template <__linalg::numeric_element U, std::size_t P>
+            requires (has_dynamic_storage || P == std::dynamic_extent || P == N)
+        constexpr auto projected_onto(const basic_vec<U, P>& axis) const {
+            if (size() != axis.size())
+                std::__throw_invalid_argument("linalg: projection size mismatch");
+            using F = std::common_type_t<real_type, typename basic_vec<U, P>::real_type>;
+            basic_vec<F, N> result(*this);
+            F scale {}, largest {};
+            for (std::size_t i = 0; i < size(); ++i) {
+                if (!std::isfinite(F(axis[i])) || !std::isfinite(result[i]))
+                    std::__throw_domain_error("linalg: nonfinite projection");
+                scale = std::max(scale, std::abs(F(axis[i])));
+                largest = std::max(largest, std::abs(result[i]));
+            }
+            if (!scale) std::__throw_domain_error("linalg: zero direction");
+            if (!largest) return result;
+            F numerator {}, denominator {};
+            for (std::size_t i = 0; i < size(); ++i) {
+                result[i] = F(axis[i]) / scale;
+                numerator += (F(m_base_[i]) / largest) * result[i];
+                denominator += result[i] * result[i];
+            }
+            for (std::size_t i = 0; i < size(); ++i)
+                result[i] = (result[i] * (numerator / denominator)) * largest;
             return result;
         }
 
-        //// operations
-        /// adding & subtracting vectors
-        // TODO: optimize
-        constexpr basic_vec& operator+=(this basic_vec& self, const basic_vec& other) {
-            // assume: self.size() == other.size()
-            for (std::size_t i = 0; i < self.size(); ++i)
-                self[i] += other[i];
-            return self;
+        // operator+=
+        // - Add corresponding entries
+        // - input(s): two vectors
+        // - output(s): *this by reference
+        // - constraints: signed arithmetic elements
+        // - pre: matching shapes and representable arithmetic
+        // - post: left operand updated
+        // - time complexity: O(n)
+        // - space complexity: O(1)
+        constexpr basic_vec& operator+=(const basic_vec& rhs) {
+            mf_check_(rhs);
+            for (std::size_t i = 0; i < size(); ++i)
+                m_base_[i] += rhs.m_base_[i];
+            return *this;
         }
 
+        // operator+
+        // - Add corresponding entries
+        // - input(s): two vectors
+        // - output(s): same-type vector
+        // - constraints: signed arithmetic elements
+        // - pre: matching shapes and representable arithmetic
+        // - post: result preserves shape
+        // - time complexity: O(n)
+        // - space complexity: O(n)
         friend constexpr basic_vec operator+(basic_vec lhs, const basic_vec& rhs) {
             lhs += rhs;
             return lhs;
         }
 
-        constexpr basic_vec& operator-=(this basic_vec& self, const basic_vec& other) {
-            self += -other;
-            return self;
+        // operator-=
+        // - Subtract corresponding entries
+        // - input(s): two vectors
+        // - output(s): *this by reference
+        // - constraints: signed arithmetic elements
+        // - pre: matching shapes and representable arithmetic
+        // - post: left operand updated
+        // - time complexity: O(n)
+        // - space complexity: O(1)
+        constexpr basic_vec& operator-=(const basic_vec& rhs) {
+            mf_check_(rhs);
+            for (std::size_t i = 0; i < size(); ++i)
+                m_base_[i] -= rhs.m_base_[i];
+            return *this;
         }
 
+        // operator-
+        // - Subtract corresponding entries
+        // - input(s): two vectors
+        // - output(s): same-type vector
+        // - constraints: signed arithmetic elements
+        // - pre: matching shapes and representable arithmetic
+        // - post: result preserves shape
+        // - time complexity: O(n)
+        // - space complexity: O(n)
         friend constexpr basic_vec operator-(basic_vec lhs, const basic_vec& rhs) {
             lhs -= rhs;
             return lhs;
         }
 
-        /// scaling vectors
-        constexpr basic_vec& operator*=(this basic_vec& self, const T& scale_factor) {
-            for (std::size_t i = 0; i < self.size(); ++i)
-                self[i] *= scale_factor;
-            return self;
+        // operator*=
+        // - Scale every entry
+        // - input(s): vector and scalar
+        // - output(s): *this by reference
+        // - constraints: signed arithmetic elements
+        // - pre: representable arithmetic
+        // - post: left operand updated
+        // - time complexity: O(n)
+        // - space complexity: O(1)
+        constexpr basic_vec& operator*=(T rhs) {
+            for (auto& v : m_base_)
+                v *= rhs;
+            return *this;
         }
 
-        friend constexpr basic_vec operator*(basic_vec lhs, const T& scale_factor) {
-            lhs *= scale_factor;
+        // operator*
+        // - Scale every entry
+        // - input(s): vector and scalar
+        // - output(s): same-type vector
+        // - constraints: signed arithmetic elements
+        // - pre: representable arithmetic
+        // - post: result preserves shape
+        // - time complexity: O(n)
+        // - space complexity: O(n)
+        friend constexpr basic_vec operator*(basic_vec lhs, T rhs) {
+            lhs *= rhs;
             return lhs;
         }
 
-        friend constexpr basic_vec operator*(const T& scale_factor, basic_vec rhs) {
-            return rhs * scale_factor;
+        // operator*
+        // - Scale every entry
+        // - input(s): vector and scalar
+        // - output(s): same-type vector
+        // - constraints: signed arithmetic elements
+        // - pre: representable arithmetic
+        // - post: result preserves shape
+        // - time complexity: O(n)
+        // - space complexity: O(n)
+        friend constexpr basic_vec operator*(T lhs, basic_vec rhs) {
+            rhs *= lhs;
+            return rhs;
         }
 
-        /// negating a vector
-        friend constexpr basic_vec operator-(basic_vec op) {
-            for (std::size_t i = 0; i < op.size(); ++i)
-                op[i] *= -1;
-            return op;
+        // operator-
+        // - Negate all entries
+        // - input(s): vector
+        // - output(s): same-type vector
+        // - constraints: signed arithmetic elements
+        // - pre: representable arithmetic
+        // - post: result preserves shape
+        // - time complexity: O(n)
+        // - space complexity: O(n)
+        friend constexpr basic_vec operator-(basic_vec x) {
+            for (auto& v : x.m_base_)
+                v = -v;
+            return x;
         }
 
-        /// dot
-        // TODO: optimize
-        // computes dot product
-        constexpr T dot(this const basic_vec& lhs, const basic_vec& rhs) {
-            // assume: self.size() == other.size()
-            T result = 0;
-            for (std::size_t i = 0; i < lhs.size(); ++i)
-                result += lhs[i] * rhs[i];
-            return result;
-        }
-
-        /// cross
-        // computes cross product
-        constexpr basic_vec cross(this const basic_vec& lhs, const basic_vec& rhs)
-            requires (Store == __linalg::storage_mode::store_static ? N == 3 : true)
-        {
-            // assume: lhs.size() == 3 && rhs.size() == 3
-            basic_vec result = [&] {
-                if constexpr (N == 3)
-                    return basic_vec ();
-                else
-                    return basic_vec (inplace_dynamic_fill, 3);
-            }();
-            result[0] = lhs[1] * rhs[2] - lhs[2] * rhs[1];
-            result[1] = lhs[2] * rhs[0] - lhs[0] * rhs[2];
-            result[2] = lhs[0] * rhs[1] - lhs[1] * rhs[0];
-            return result;
-        }
-
-        /// norm
-        // computes Euclidean norm - root of the sum of squares
-        constexpr T norm(this const basic_vec& op) {
-            T sum = 0;
-            for (std::size_t i = 0; i < op.size(); ++i)
-                sum += op[i] * op[i];
-            return static_cast<T>(std::sqrt(sum));
-        }
+        // operator==
+        friend constexpr bool operator==(const basic_vec&, const basic_vec&) = default;
     };
 
     template <typename T, typename... Ts>
-        requires (std::is_convertible_v<Ts, T> && ...)
+        requires (__linalg::numeric_element<T> && (std::convertible_to<Ts, T> && ...))
     basic_vec(T, Ts...) -> basic_vec<T, 1 + sizeof...(Ts)>;
 
-    /// add
+    // add
+    // - Add corresponding entries
+    // - input(s): two vectors
+    // - output(s): common-type vector
+    // - constraints: signed arithmetic elements
+    // - pre: matching shapes and representable arithmetic
+    // - post: result preserves shape
+    // - time complexity: O(n)
+    // - space complexity: O(n)
     template <typename T, typename U, std::size_t N>
-    constexpr basic_vec<std::common_type_t<T, U>, N>
-    add(const basic_vec<T, N>& lhs, const basic_vec<U, N>& rhs)
-    {
-        using R    = std::common_type_t<T, U>;
-        using VecR = basic_vec<R, N>;
-        return static_cast<VecR>(lhs) + static_cast<VecR>(rhs);
+    constexpr auto add(const basic_vec<T, N>& a, const basic_vec<U, N>& b) {
+        using V = basic_vec<std::common_type_t<T, U>, N>;
+        return V(a) + V(b);
     }
 
-    /// dot
+    // dot
+    // - Accumulate products in index order
+    // - input(s): two vectors
+    // - output(s): common scalar type
+    // - constraints: compatible lengths
+    // - pre: equal lengths and representable arithmetic
+    // - post: operands unchanged
+    // - time complexity: O(n)
+    // - space complexity: O(1)
     template <typename T, typename U, std::size_t N>
-    constexpr std::common_type_t<T, U>
-    dot(const basic_vec<T, N>& lhs, const basic_vec<U, N>& rhs)
-    {
-        using R    = std::common_type_t<T, U>;
-        using VecR = basic_vec<R, N>;
-        return static_cast<VecR>(lhs).dot(static_cast<VecR>(rhs));
+    constexpr auto dot(const basic_vec<T, N>& a, const basic_vec<U, N>& b) {
+        if (a.size() != b.size())
+            std::__throw_invalid_argument("linalg: vector lengths differ");
+        std::common_type_t<T, U> sum {};
+        for (std::size_t i = 0; i < a.size(); ++i)
+            sum += a[i] * b[i];
+        return sum;
     }
 
-    /// cross
+    // cross
+    // - Compute the oriented cross product
+    // - input(s): two vectors
+    // - output(s): same-length common-type vector
+    // - constraints: extent 3, 7 or dynamic
+    // - pre: equal lengths of 3 or 7 and representable arithmetic
+    // - post: 7D orientation uses (i, i + 1, i + 3) modulo 7
+    // - time complexity: O(1)
+    // - space complexity: O(1)
     template <typename T, typename U, std::size_t N>
-        requires (N == 3 || N == std::dynamic_extent)
-    constexpr basic_vec<std::common_type_t<T, U>, N>
-    cross(const basic_vec<T, N>& lhs, const basic_vec<U, N>& rhs)
-    {
-        using R    = std::common_type_t<T, U>;
-        using VecR = basic_vec<R, N>;
-        return static_cast<VecR>(lhs).cross(static_cast<VecR>(rhs));
+        requires (N == 3 || N == 7 || N == std::dynamic_extent)
+    constexpr auto cross(const basic_vec<T, N>& a, const basic_vec<U, N>& b) {
+        using V = basic_vec<std::common_type_t<T, U>, N>;
+        return V(a).cross(V(b));
     }
 
-    /// scale
-    template <typename T, typename U, std::size_t N>
-    constexpr basic_vec<std::common_type_t<T, U>, N>
-    scale(const basic_vec<T, N>& lhs, const U& scalar)
-    {
-        using R    = std::common_type_t<T, U>;
-        using VecR = basic_vec<R, N>;
-        return static_cast<VecR>(lhs) * static_cast<R>(scalar);
+    // scale
+    // - Scale every entry
+    // - input(s): vector and scalar
+    // - output(s): common-type vector
+    // - constraints: signed arithmetic elements
+    // - pre: representable arithmetic
+    // - post: result preserves shape
+    // - time complexity: O(n)
+    // - space complexity: O(n)
+    template <typename T, __linalg::numeric_element U, std::size_t N>
+    constexpr auto scale(const basic_vec<T, N>& a, U scalar) {
+        using F = std::common_type_t<T, U>;
+        return basic_vec<F, N>(a) * F(scalar);
     }
-
-} // namespace gold::inline preview::math::linalg
-
-//// linalg::basic_mat
-namespace gold::inline preview::math::linalg {
 
     /// linalg::basic_mat
     template <typename T, std::size_t R, std::size_t C>
         requires __linalg::numeric_element<T> &&
                  __linalg::valid_size_for_mat<R, C>
     class basic_mat {
-      private:
-        using StorageType =
-            gold::mdarray<T, std::extents<std::size_t, R, C>>;
+        // Both extents are either static or dynamic by constraint.
+        // Checking the row extent alone is sufficient.
+        static constexpr bool has_dynamic_storage = R == std::dynamic_extent;
+        static constexpr bool is_potentially_squared = has_dynamic_storage || R == C;
 
-        static constexpr __linalg::storage_mode Store =
-            (R == std::dynamic_extent && C == std::dynamic_extent) ?
-            __linalg::storage_mode::store_dynamic :
-            __linalg::storage_mode::store_static;
+        static_assert(has_dynamic_storage || R <= (std::size_t(-1) - 1) / C);
+        struct Shape { std::size_t rows = R, cols = C; };
+        struct Fixed {};
+        [[no_unique_address]] std::conditional_t<has_dynamic_storage, Shape, Fixed> m_shape_ {};
+        __linalg::storage_t<T, has_dynamic_storage ? std::dynamic_extent : R * C> m_base_ {};
 
-        // data member
-        StorageType m_base_;
-
-        // make them usable as range
-        constexpr auto mf_as_span_() -> std::span<T>
-        { return std::span<T>(m_base_.container_data(), m_base_.container_size()); }
-
-        constexpr auto mf_as_span_() const -> std::span<const T>
-        { return std::span<const T>(m_base_.container_data(), m_base_.container_size()); }
-
-        // flattens 2-D mdspan into 1-D mdspan
-        constexpr auto mf_flatten_to_mdspan_(this auto& self) {
-            const auto sp = self.mf_as_span_();
-            return std::mdspan(sp.data(), std::extents(sp.size()));
+        // mf_check_
+        // - Check matching shapes
+        constexpr void mf_check_(const basic_mat& rhs) const {
+            if (row_size() != rhs.row_size() || column_size() != rhs.column_size())
+                std::__throw_invalid_argument("linalg: matrix shapes differ");
         }
 
-        // accesses diagonal entries of the matrix
-        constexpr auto mf_diagonals_(this auto& self) {
-            const auto n = self.column_size();
-            const auto slice = std::extent_slice {.offset = 0, .extent = n, .stride = n + 1};
-            return std::submdspan(self.mf_flatten_to_mdspan_(), slice);
+        // mf_check_square_
+        // - Check the runtime square requirement
+        constexpr void mf_check_square_() const {
+            if (!is_square())
+                std::__throw_invalid_argument("linalg: square matrix required");
+        }
+
+        // s_make_
+        // - Create zero-filled result storage
+        // - input(s): r and c
+        // - output(s): matrix M
+        // - constraints: M is a matrix specialization
+        // - pre: positive dimensions matching any fixed extents
+        // - post: all entries are zero
+        // - time complexity: O(rc)
+        // - space complexity: O(rc)
+        template <typename M>
+        static constexpr M s_make_(std::size_t r, std::size_t c) {
+            if constexpr (M::static_size() == std::dynamic_extent)
+                return M(inplace_dynamic_fill, r, c);
+            else
+                return M {};
         }
 
       public:
-        //// member types
-        using value_type      = std::remove_cv_t<T>;
-        using reference       = T&;
+        using value_type = T;
+        using real_type = std::conditional_t<std::integral<T>, double, T>;
+        using tolerance_type = long double;
+        // Relative cutoff for numerical comparisons. Exact equality is unchanged.
+        static constexpr tolerance_type default_tolerance =
+            64.L * std::numeric_limits<real_type>::epsilon();
+        using reference = T&;
         using const_reference = const T&;
 
-        //// constructors
-        /// for all statics
-        constexpr basic_mat() noexcept
-            requires (Store == __linalg::storage_mode::store_static)
-        : basic_mat (inplace_static_fill, 0) {}
+        // basic_mat
+        // - Construct a matrix
+        // - output(s): m x n matrix
+        // - constraints: fixed extents
+        // - pre: none
+        // - post: all entries are zero
+        // - time complexity: O(mn)
+        // - space complexity: O(mn)
+        constexpr basic_mat() requires (!has_dynamic_storage) = default;
 
-        // assigns entries in row-major order
-        template <typename... Elements>
-            requires (Store == __linalg::storage_mode::store_static) &&
-                     (R * C == sizeof...(Elements) && sizeof...(Elements) > 0)
-        constexpr basic_mat(Elements... elems) noexcept
-        : m_base_(typename StorageType::extents_type {},
-                  typename StorageType::container_type { elems ... }) {}
+        // basic_mat
+        // - Construct a matrix
+        // - input(s): entries in storage order
+        // - output(s): m x n matrix
+        // - constraints: convertible values matching the fixed size
+        // - pre: representable conversions
+        // - post: entries retain argument order
+        // - time complexity: O(mn)
+        // - space complexity: O(mn)
+        template <typename... U>
+            requires (!has_dynamic_storage && sizeof...(U) == R * C && (std::convertible_to<U, T> && ...))
+        constexpr basic_mat(U... x) noexcept : m_base_ { static_cast<T>(x)... } {}
 
-        template <typename... Elements>
-            requires (Store == __linalg::storage_mode::store_static) &&
-                     (R * C != sizeof...(Elements) && sizeof...(Elements) > 0)
-        constexpr basic_mat(Elements... elems) = delete ("mismatched matrix size");
-
-        template <typename Element = T>
-            requires (Store == __linalg::storage_mode::store_static)
-        constexpr basic_mat(inplace_static_fill_t, const Element& fill_value) noexcept
-        : m_base_(typename StorageType::extents_type {}, static_cast<T>(fill_value)) {}
-
-        /// for all dynamics
-        basic_mat()
-            requires (Store == __linalg::storage_mode::store_dynamic)
-        = delete;
-
-        // cannot construct elements without
-        // knowing the shape of matrix (rows and columns)
-        // ...
-
-        constexpr basic_mat(inplace_dynamic_fill_t, std::size_t r, std::size_t c)
-            requires (Store == __linalg::storage_mode::store_dynamic)
-        : m_base_ (typename StorageType::extents_type { r, c },
-                   typename StorageType::container_type (r * c)) { /* pre: n != 0 */ }
-
-        template <typename Element = T>
-            requires (Store == __linalg::storage_mode::store_dynamic)
-        constexpr basic_mat(inplace_dynamic_fill_t, std::size_t r, std::size_t c, const Element& fill_value)
-        : m_base_ (typename StorageType::extents_type { r, c },
-                   typename StorageType::container_type (r * c, static_cast<T>(fill_value))) { /* pre: n != 0 */ }
-
-        /// conversion from all-static to all-dynamic matrix (constexpr-sized erasure)
-        template <std::size_t P, std::size_t Q, typename U = T>
-            requires (basic_mat<U, P, Q>::Store == __linalg::storage_mode::store_static) &&
-                     (Store == __linalg::storage_mode::store_dynamic) &&
-                     std::convertible_to<T, U>
-        constexpr basic_mat(const basic_mat<U, P, Q>& other)
-        : basic_mat(inplace_dynamic_fill, other.row_size(), other.column_size()) {
-            // copy elements by elements
-            auto source_span = other.mf_as_span_();
-            auto target_span = mf_as_span_();
-            __algo::copy(source_span, target_span.data());
+        // basic_mat
+        // - Construct a matrix
+        // - input(s): fill tag and x
+        // - output(s): m x n matrix
+        // - constraints: fixed extents
+        // - pre: none
+        // - post: every entry equals x
+        // - time complexity: O(mn)
+        // - space complexity: O(mn)
+        constexpr basic_mat(inplace_static_fill_t, T x) noexcept requires (!has_dynamic_storage) {
+            m_base_.fill(x);
         }
 
-        /// conversion from all-dynamic to all-static matrix [deleted]
-        template <std::size_t P, std::size_t Q, typename U = T>
-            requires (basic_mat<U, P, Q>::Store == __linalg::storage_mode::store_dynamic) &&
-                     (Store == __linalg::storage_mode::store_static)
-        basic_mat(const basic_mat<U, P, Q>&)
-        = delete;
+        // basic_mat
+        // - Construct a matrix
+        // - input(s): fill tag, dimensions and optional value
+        // - output(s): m x n matrix
+        // - constraints: dynamic storage
+        // - pre: positive representable size
+        // - post: every entry equals x
+        // - time complexity: O(mn)
+        // - space complexity: O(mn)
+        constexpr basic_mat(inplace_dynamic_fill_t, std::size_t r, std::size_t c, T x = {})
+            requires has_dynamic_storage
+        : m_shape_ { r, c }, m_base_(__linalg::checked_size(r, c), x) {}
 
-        /// defaulted copy ctor. and assignments
-        basic_mat(const basic_mat&) = default;
-        basic_mat& operator=(const basic_mat&) = default;
+        // basic_mat
+        // - Construct a matrix
+        // - input(s): source matrix
+        // - output(s): m x n matrix
+        // - constraints: compatible fixed extents or dynamic destination
+        // - pre: values convertible without range errors
+        // - post: shape preserved, entries converted to T
+        // - time complexity: O(mn)
+        // - space complexity: O(mn)
+        template <typename U, std::size_t P, std::size_t Q>
+            requires (has_dynamic_storage || (R == P && C == Q))
+        constexpr explicit(R == P) basic_mat(const basic_mat<U, P, Q>& x) {
+            if constexpr (has_dynamic_storage) {
+                m_shape_ = { x.row_size(), x.column_size() };
+                m_base_.resize(x.size());
+            }
+            for (std::size_t i = 0; i < row_size(); ++i)
+                for (std::size_t j = 0; j < column_size(); ++j)
+                    (*this)[i, j] = static_cast<T>(x[i, j]);
+        }
 
-        /// is_always_square
-        static consteval bool is_always_square()
-        { return Store == __linalg::storage_mode::store_dynamic ? false : R == C; }
+        // is_always_square
+        // - Check whether the fixed extents guarantee a square shape
+        static consteval bool is_always_square() { return !has_dynamic_storage && R == C; }
 
-        //// factory functions
-        /// ::identity
-        // creates identity matrix (only for square matrices)
-        static consteval basic_mat identity() noexcept
-            requires (basic_mat::is_always_square())
-        {
+        // static_size
+        // - Query the element count (dynamic sizes are unknown)
+        static consteval std::size_t static_size() { return has_dynamic_storage ? std::dynamic_extent : R * C; }
+
+        // static_row_size
+        // - Query the row count (dynamic sizes are unknown)
+        static consteval std::size_t static_row_size() { return R; }
+
+        // static_column_size
+        // - Query the column count (dynamic sizes are unknown)
+        static consteval std::size_t static_column_size() { return C; }
+
+        // identity
+        // - Construct an identity matrix
+        // - output(s): square matrix
+        // - constraints: fixed square shape
+        // - pre: positive representable order
+        // - post: ones on the diagonal and zeros elsewhere
+        // - time complexity: O(n^2)
+        // - space complexity: O(n^2)
+        static constexpr basic_mat identity() requires (is_always_square()) {
             basic_mat result {};
-            auto diagonals = result.mf_diagonals_();
-            for (std::size_t i = 0; i < diagonals.extent(0); ++i)
-                diagonals[i] = T(1);
+            for (std::size_t i = 0; i < R; ++i)
+                result[i, i] = 1;
             return result;
         }
 
-        //// observers & accessors
-        /// static_size
-        static consteval std::size_t static_size()
-        { return Store == __linalg::storage_mode::store_dynamic ? std::dynamic_extent : R * C; }
-
-        /// static_row_size
-        static consteval std::size_t static_row_size()
-        { return R; }
-
-        /// static_column_size
-        static consteval std::size_t static_column_size()
-        { return C; }
-
-        /// size
-        constexpr std::size_t size() const
-        { return m_base_.extent(0) * m_base_.extent(1); }
-
-        /// row_size
-        constexpr std::size_t row_size() const
-        { return m_base_.extent(0); }
-
-        /// column_size
-        constexpr std::size_t column_size() const
-        { return m_base_.extent(1); }
-
-        /// operator[]
-        constexpr decltype(auto) operator[](this auto& self, std::size_t i, std::size_t j)
-        { return self.m_base_[i, j]; }
-
-        /// get_mdspan
-        constexpr auto get_mdspan() -> StorageType::mdspan_type
-        { return m_base_.to_mdspan(); }
-
-        constexpr auto get_mdspan() const -> StorageType::const_mdspan_type
-        { return m_base_.to_mdspan(); }
-
-        /// conversion to another type
-        template <std::convertible_to<T> U>
-        constexpr explicit operator basic_mat<U, R, C>(this const basic_mat& self) {
-            basic_mat<U, R, C> result = [&] {
-                if constexpr (Store == __linalg::storage_mode::store_dynamic)
-                    return basic_mat<U, R, C>(inplace_dynamic_fill, self.row_size(), self.column_size());
-                else
-                    return basic_mat<U, R, C>();
-            };
-            for (std::size_t i = 0; i < result.size(); ++i)
-                result.mf_as_span_()[i] = static_cast<U>(self.mf_as_span_()[i]);
+        // identity
+        // - Construct an identity matrix
+        // - input(s): order n
+        // - output(s): square matrix
+        // - constraints: dynamic storage
+        // - pre: positive representable order
+        // - post: ones on the diagonal and zeros elsewhere
+        // - time complexity: O(n^2)
+        // - space complexity: O(n^2)
+        static constexpr basic_mat identity(std::size_t n) requires has_dynamic_storage {
+            basic_mat result(inplace_dynamic_fill, n, n);
+            for (std::size_t i = 0; i < n; ++i)
+                result[i, i] = 1;
             return result;
         }
 
-        //// operations
-        // TODO: optimize
-        constexpr basic_mat& operator+=(this basic_mat& self, const basic_mat& other) {
-            // assume: self.size() == other.size()
-            auto self_span  = self.mf_as_span_();
-            auto other_span = other.mf_as_span_();
-            for (std::size_t i = 0; i < self.size(); ++i)
-                self_span[i] += other_span[i];
-            return self;
+        // size
+        // - Query the element count
+        constexpr std::size_t size() const noexcept { return m_base_.size(); }
+
+        // row_size
+        // - Query the row count
+        constexpr std::size_t row_size() const noexcept {
+            if constexpr (has_dynamic_storage) return size() ? m_shape_.rows : 0;
+            else return R;
         }
 
+        // column_size
+        // - Query the column count
+        constexpr std::size_t column_size() const noexcept {
+            if constexpr (has_dynamic_storage) return size() ? m_shape_.cols : 0;
+            else return C;
+        }
+
+        // operator[]
+        // - Access one element without bounds checks
+        // - input(s): i and j
+        // - output(s): T&
+        constexpr T& operator[](std::size_t i, std::size_t j) noexcept {
+            return m_base_[i * column_size() + j];
+        }
+        constexpr const T& operator[](std::size_t i, std::size_t j) const noexcept {
+            return m_base_[i * column_size() + j];
+        }
+
+        // get_mdspan
+        // - Borrow the underlying storage
+        // - output(s): rank-two mdspan
+        // - constraints: signed arithmetic elements
+        // - pre: storage remains valid throughout use
+        // - post: aliases owner storage and preserves element constness
+        // - time complexity: O(1)
+        // - space complexity: O(1)
+        constexpr auto get_mdspan() noexcept {
+            return std::mdspan<T, std::extents<std::size_t, R, C>>(m_base_.data(), row_size(), column_size());
+        }
+        constexpr auto get_mdspan() const noexcept {
+            return std::mdspan<const T, std::extents<std::size_t, R, C>>(m_base_.data(), row_size(), column_size());
+        }
+
+        // row
+        // - Borrow a matrix slice
+        // - input(s): row index i
+        // - output(s): rank-one mdspan
+        // - constraints: owner must be an lvalue
+        // - pre: storage remains valid throughout use, valid slice required
+        // - post: aliases owner storage and preserves element constness
+        // - time complexity: O(1)
+        // - space complexity: O(1)
+        constexpr auto row(std::size_t i) & {
+            if (i >= row_size()) std::__throw_out_of_range("linalg: row");
+            return std::submdspan(get_mdspan(), i, std::full_extent);
+        }
+        constexpr auto row(std::size_t i) const& {
+            if (i >= row_size()) std::__throw_out_of_range("linalg: row");
+            return std::submdspan(get_mdspan(), i, std::full_extent);
+        }
+
+        auto row(std::size_t) const&& = delete;
+
+      private:
+        // mf_diag_
+        // - Borrow a matrix slice
+        // - input(s): matrix mdspan and signed offset
+        // - output(s): rank-one mdspan
+        // - constraints: owner must be an lvalue
+        // - pre: storage remains valid throughout use, valid slice required
+        // - post: aliases owner storage and preserves element constness
+        // - time complexity: O(1)
+        // - space complexity: O(1)
+        template <typename M>
+        constexpr auto mf_diag_(M m, std::ptrdiff_t offset) const {
+            auto i = offset < 0 ? 0uz - std::size_t(offset) : 0uz;
+            auto j = offset > 0 ? std::size_t(offset) : 0uz;
+            if (i >= row_size() || j >= column_size())
+                std::__throw_out_of_range("linalg: diagonal");
+            using Ext = std::dextents<std::size_t, 1>;
+            using View = std::mdspan<typename M::element_type, Ext, std::layout_stride>;
+            Ext count(std::min(row_size() - i, column_size() - j));
+            std::array step { m.stride(0) + m.stride(1) };
+            return View(m.data_handle() + m.mapping()(i, j), typename View::mapping_type(count, step));
+        }
+
+      public:
+        // column
+        // - Borrow a matrix slice
+        // - input(s): column index j
+        // - output(s): rank-one mdspan
+        // - constraints: owner must be an lvalue
+        // - pre: storage remains valid throughout use, valid slice required
+        // - post: aliases owner storage and preserves element constness
+        // - time complexity: O(1)
+        // - space complexity: O(1)
+        constexpr auto column(std::size_t j) & {
+            if (j >= column_size()) std::__throw_out_of_range("linalg: column");
+            return std::submdspan(get_mdspan(), std::full_extent, j);
+        }
+        constexpr auto column(std::size_t j) const& {
+            if (j >= column_size()) std::__throw_out_of_range("linalg: column");
+            return std::submdspan(get_mdspan(), std::full_extent, j);
+        }
+
+        auto column(std::size_t) const&& = delete;
+
+        // diagonal
+        // - Borrow a matrix slice
+        // - input(s): signed offset k, positive above the main diagonal
+        // - output(s): rank-one mdspan
+        // - constraints: owner must be an lvalue
+        // - pre: storage remains valid throughout use, valid slice required
+        // - post: aliases owner storage and preserves element constness
+        // - time complexity: O(1)
+        // - space complexity: O(1)
+        constexpr auto diagonal(std::ptrdiff_t k = 0) & { return mf_diag_(get_mdspan(), k); }
+        constexpr auto diagonal(std::ptrdiff_t k = 0) const& { return mf_diag_(get_mdspan(), k); }
+
+        auto diagonal(std::ptrdiff_t = 0) const&& = delete;
+
+        // operator+=
+        // - Add corresponding entries
+        // - input(s): two matrixs
+        // - output(s): *this by reference
+        // - constraints: signed arithmetic elements
+        // - pre: matching shapes and representable arithmetic
+        // - post: left operand updated
+        // - time complexity: O(mn)
+        // - space complexity: O(1)
+        constexpr basic_mat& operator+=(const basic_mat& rhs) {
+            mf_check_(rhs);
+            for (std::size_t i = 0; i < size(); ++i)
+                m_base_[i] += rhs.m_base_[i];
+            return *this;
+        }
+
+        // operator+
+        // - Add corresponding entries
+        // - input(s): two matrixs
+        // - output(s): same-type matrix
+        // - constraints: signed arithmetic elements
+        // - pre: matching shapes and representable arithmetic
+        // - post: result preserves shape
+        // - time complexity: O(mn)
+        // - space complexity: O(mn)
         friend constexpr basic_mat operator+(basic_mat lhs, const basic_mat& rhs) {
             lhs += rhs;
             return lhs;
         }
 
-        constexpr basic_mat& operator-=(this basic_mat& self, const basic_mat& other) {
-            self += -other;
-            return self;
+        // operator-=
+        // - Subtract corresponding entries
+        // - input(s): two matrixs
+        // - output(s): *this by reference
+        // - constraints: signed arithmetic elements
+        // - pre: matching shapes and representable arithmetic
+        // - post: left operand updated
+        // - time complexity: O(mn)
+        // - space complexity: O(1)
+        constexpr basic_mat& operator-=(const basic_mat& rhs) {
+            mf_check_(rhs);
+            for (std::size_t i = 0; i < size(); ++i)
+                m_base_[i] -= rhs.m_base_[i];
+            return *this;
         }
 
+        // operator-
+        // - Subtract corresponding entries
+        // - input(s): two matrixs
+        // - output(s): same-type matrix
+        // - constraints: signed arithmetic elements
+        // - pre: matching shapes and representable arithmetic
+        // - post: result preserves shape
+        // - time complexity: O(mn)
+        // - space complexity: O(mn)
         friend constexpr basic_mat operator-(basic_mat lhs, const basic_mat& rhs) {
             lhs -= rhs;
             return lhs;
         }
 
-        constexpr basic_mat& operator*=(this basic_mat& self, const T& scale_factor) {
-            auto self_span  = self.mf_as_span_();
-            for (std::size_t i = 0; i < self.size(); ++i)
-                self_span[i] *= scale_factor;
-            return self;
-        }
-
-        friend constexpr basic_mat operator*(basic_mat lhs, const T& scale_factor) {
-            lhs *= scale_factor;
-            return lhs;
-        }
-
-        friend constexpr basic_mat operator*(const T& scale_factor, basic_mat rhs) {
-            return rhs * scale_factor;
-        }
-
-        /// matrix-matrix multiplication
-        // for all-statics only (as of now)
-        template <std::size_t P>
-        friend constexpr basic_mat<T, R, P> operator*(basic_mat lhs, basic_mat<T, C, P> rhs)
-            requires (Store == __linalg::storage_mode::store_static) &&
-                     (basic_mat<T, R, P>::Store == __linalg::storage_mode::store_static)
-        {
-            // TODO: apply Strassen algorithm
-            basic_mat<T, R, P> result {};
-            for (std::size_t i = 0; i < lhs.row_size(); ++i)
-                for (std::size_t j = 0; j < rhs.column_size(); ++j)
-                    for (std::size_t k = 0; k < lhs.column_size(); ++k) // use either lhs.column_size() or rhs.row_size()
-                        result[i, j] += lhs[i, k] * rhs[k, j];
-            return result;
-        }
-
-        // for all dynamics
-        friend constexpr basic_mat operator*(basic_mat lhs, basic_mat rhs)
-            requires (Store == __linalg::storage_mode::store_dynamic)
-        {
-            // assert: lhs.column_size() == rhs.row_size()
-            basic_mat result {inplace_dynamic_fill, lhs.row_size(), rhs.column_size()};
-            for (std::size_t i = 0; i < lhs.row_size(); ++i)
-                for (std::size_t j = 0; j < rhs.column_size(); ++j)
-                    for (std::size_t k = 0; k < lhs.column_size(); ++k) // use either lhs.column_size() or rhs.row_size()
-                        result[i, j] += lhs[i, k] * rhs[k, j];
-            return result;
-        }
-
-        constexpr basic_mat& operator*=(basic_mat rhs)
-            requires (basic_mat::is_always_square() || Store == __linalg::storage_mode::store_dynamic)
-        { return *this = *this * rhs; }
-
-        /// matrix-vector multiplication
-        // for all static
-        friend constexpr basic_vec<T, R> operator*(basic_mat lhs, basic_vec<T, C> rhs)
-            requires (Store == __linalg::storage_mode::store_static)
-        {
-            basic_vec<T, R> result {};
-            for (std::size_t i = 0; i < R; ++i)
-                for (std::size_t k = 0; k < C; ++k)
-                    result[i] += lhs[i, k] * rhs[k];
-            return result;
-        }
-
-        // for all dynamic
-        friend constexpr basic_vec<T> operator*(basic_mat lhs, basic_vec<T> rhs)
-            requires (Store == __linalg::storage_mode::store_dynamic)
-        {
-            // assert: lhs.column_size() == rhs.size()
-            basic_vec<T> result {inplace_dynamic_fill, lhs.row_size()};
-            for (std::size_t i = 0; i < lhs.row_size(); ++i)
-                for (std::size_t k = 0; k < lhs.column_size(); ++k)
-                    result[i] += lhs[i, k] * rhs[k];
-            return result;
-        }
-
-        friend constexpr basic_mat operator-(basic_mat op) {
-            auto op_span = op.mf_as_span_();
-            for (std::size_t i = 0; i < op.size(); ++i)
-                op_span[i] *= -1;
-            return op;
-        }
-
-        // only comparable when they have the same size
-        friend constexpr bool operator==(const basic_mat& lhs, const basic_mat& rhs)
-        { return gold::equal_mdspan(lhs.get_mdspan(), rhs.get_mdspan()); }
-
-        /// is_square
-        constexpr bool is_square() const
-        { return m_base_.extent(0) == m_base_.extent(1); }
-
-        /// is_triangular
-        constexpr bool is_triangular() const {
-            if (!is_square())
-                return false;
-            return is_diagonal()
-                || is_upper_triangular()
-                || is_lower_triangular();
-        }
-
-        /// is_upper_triangular
-        constexpr bool is_upper_triangular() const {
-            if (!is_square())
-                return false;
-            for (std::size_t i = 0; i < m_base_.extent(0); ++i)
-                for (std::size_t j = 0; j < m_base_.extent(1); ++j)
-                    if (i > j && m_base_[i, j] != value_type(0))
-                        return false;
-            return true;
-        }
-
-        /// is_lower_triangular
-        constexpr bool is_lower_triangular() const {
-            if (!is_square())
-                return false;
-            for (std::size_t i = 0; i < m_base_.extent(0); ++i)
-                for (std::size_t j = 0; j < m_base_.extent(1); ++j)
-                    if (i < j && m_base_[i, j] != value_type(0))
-                        return false;
-            return true;
-        }
-
-        /// is_identity
-        constexpr bool is_identity() const {
-            if (!is_square() || !is_diagonal())
-                return false;
-            auto diagonals = mf_diagonals_();
-            for (std::size_t i = 0; i < diagonals.extent(0); ++i)
-                if (diagonals[i] != value_type(1))
-                    return false;
-            return true;
-        }
-
-        /// is_diagonal
-        constexpr bool is_diagonal() const {
-            for (std::size_t i = 0; i < m_base_.extent(0); ++i)
-                for (std::size_t j = 0; j < m_base_.extent(1); ++j)
-                    if (i != j && m_base_[i, j] != value_type(0))
-                        return false;
-            return true;
-        }
-
-        /// is_symmetric
-        constexpr bool is_symmetric() const {
-            if constexpr (!basic_mat::is_always_square() && Store == __linalg::storage_mode::store_static)
-                return false;
-            else {
-                const auto& self = *this;
-                const std::size_t r = self.row_size();
-                const std::size_t c = self.column_size();
-                if (r != c)
-                    return false;
-                // return *this == transposed() but 'transposed()' returns a new copy which is costly
-                for (std::size_t i = 0; i < r; ++i)
-                    for (std::size_t j = 0; j < r; ++j)
-                        if (self[i, j] != self[j, i])
-                            return false;
-                return true;
-            }
-        }
-
-        /// is_zero
-        constexpr bool is_zero() const {
-            for (const_reference elem : mf_as_span_())
-                if (elem != value_type(0))
-                    return false;
-            return true;
-        }
-
-        /// is_similar [TODO]
-        /// is_diagonalizable [TODO]
-        /// is_triangularizable [TODO]
-
-        /// set_applied_each
-        // applies the function to each entry and modifies in-place
-        // todo: constrain the function
-        template <typename F>
-        constexpr basic_mat& set_applied_each(F&& f) {
-            auto op_span = mf_as_span_();
-            for (auto& entry : op_span)
-                entry = std::forward<F>(f)(entry);
+        // operator*=
+        // - Scale every entry
+        // - input(s): matrix and scalar
+        // - output(s): *this by reference
+        // - constraints: signed arithmetic elements
+        // - pre: representable arithmetic
+        // - post: left operand updated
+        // - time complexity: O(mn)
+        // - space complexity: O(1)
+        constexpr basic_mat& operator*=(T rhs) {
+            for (auto& v : m_base_)
+                v *= rhs;
             return *this;
         }
 
-        /// applied_each
-        // returns the copy of the application of each entry
-        template <typename F>
-        constexpr basic_mat applied_each(F&& f) const {
-            // TODO: optimize
-            basic_mat new_copy = *this;
-            for (auto& entry : new_copy.mf_as_span_())
-                entry = std::forward<F>(f)(entry);
-            return new_copy;
+        friend constexpr basic_mat operator*(basic_mat lhs, T rhs) {
+            lhs *= rhs;
+            return lhs;
         }
 
-        /// set_transposed
-        // applies transposition to matrix in-place
-//        constexpr basic_mat& set_transposed() noexcept
-//            requires (basic_mat::is_always_square() || Store == __linalg::storage_mode::store_dynamic)
-//        {
-//            if constexpr (basic_mat::is_always_square()) {
-//                auto& self = *this;
-//                for (std::size_t i = 0; i < self.row_size(); ++i)
-//                    for (std::size_t j = 0; j < self.column_size(); ++j)
-//                        std::ranges::swap(self[i, j], self[j, i]);
-//            } else {
-//                if (is_square()) {
-//                    auto& self = *this;
-//                    for (std::size_t i = 0; i < self.row_size(); ++i)
-//                        for (std::size_t j = 0; j < self.column_size(); ++j)
-//                            std::ranges::swap(self[i, j], self[j, i]);
-//                } else {
-//
-//                }
-//            }
-//            return *this;
-//        }
+        friend constexpr basic_mat operator*(T lhs, basic_mat rhs) {
+            rhs *= lhs;
+            return rhs;
+        }
 
-        /// transposed
-        // returns a new copy of the transposed matrix
-        constexpr basic_mat<T, C, R> transposed() const noexcept
-        {
-            const auto& self = *this;
-            basic_mat<T, C, R> result = [&] {
-                if constexpr (Store == __linalg::storage_mode::store_dynamic)
-                    return basic_mat<T, C, R> {inplace_dynamic_fill, self.column_size(), self.row_size()};
-                else
-                    return basic_mat<T, C, R> {};
+        // operator-
+        // - Negate all entries
+        // - input(s): matrix
+        // - output(s): same-type matrix
+        // - constraints: signed arithmetic elements
+        // - pre: representable arithmetic
+        // - post: result preserves shape
+        // - time complexity: O(mn)
+        // - space complexity: O(mn)
+        friend constexpr basic_mat operator-(basic_mat x) {
+            for (auto& v : x.m_base_)
+                v = -v;
+            return x;
+        }
+
+        // operator==
+        // - Compare shape and entries exactly
+        // - input(s): two operands
+        // - output(s): bool
+        // - constraints: same specialization
+        // - pre: none
+        // - post: operands unchanged
+        // - time complexity: O(mn)
+        // - space complexity: O(1)
+        friend constexpr bool operator==(const basic_mat& a, const basic_mat& b) {
+            return a.row_size() == b.row_size() && a.column_size() == b.column_size() && a.m_base_ == b.m_base_;
+        }
+
+        // operator*
+        // - Multiply matrices
+        // - input(s): left m x k and right k x n matrices
+        // - output(s): m x n common-type matrix
+        // - constraints: compatible inner extents
+        // - pre: matching inner dimensions and representable arithmetic
+        // - post: operands unchanged
+        // - time complexity: O(mkn)
+        // - space complexity: O(mn)
+        template <typename U, std::size_t P, std::size_t Q>
+            requires (has_dynamic_storage || P == std::dynamic_extent || C == P)
+        constexpr auto operator*(const basic_mat<U, P, Q>& b) const {
+            // Inner extents agree statically or are checked below. The result uses
+            // common_type and is dynamic whenever either operand is dynamic.
+            using F = std::common_type_t<T, U>;
+            constexpr bool dynamic = has_dynamic_storage || P == std::dynamic_extent;
+            using M = basic_mat<F, dynamic ? std::dynamic_extent : R,
+                                   dynamic ? std::dynamic_extent : Q>;
+            if (column_size() != b.row_size())
+                std::__throw_invalid_argument("linalg: incompatible product");
+            auto out = s_make_<M>(row_size(), b.column_size());
+            __linalg::multiply(m_base_.data(), b.get_mdspan().data_handle(),
+                               out.get_mdspan().data_handle(), row_size(), column_size(), b.column_size());
+            return out;
+        }
+
+        // set_multiplied
+        // - Right-multiply this matrix in place
+        // - input(s): square matrix rhs
+        // - output(s): reference to *this
+        // - constraints: square static extents or dynamic extents
+        // - pre: compatible square dimensions and representable arithmetic
+        // - post: *this contains the original matrix multiplied by rhs
+        // - time complexity: O(n^3)
+        // - space complexity: O(n), or O(n^2) for self-multiplication
+        constexpr basic_mat& set_multiplied(const basic_mat& rhs) requires is_potentially_squared {
+            mf_check_square_();
+            mf_check_(rhs);
+
+            if (this == &rhs)
+                return *this = *this * rhs;
+
+            const auto n = row_size();
+
+            __linalg::storage_t<T, C> buffer {};
+
+            if constexpr (has_dynamic_storage)
+                buffer.resize(n);
+
+            for (std::size_t i = 0; i < n; ++i) {
+                T* dst = m_base_.data() + i * n;
+
+                for (std::size_t j = 0; j < n; ++j) {
+                    buffer[j] = dst[j];
+                    dst[j] = T {};
+                }
+
+                __linalg::multiply(
+                    buffer.data(),
+                    rhs.m_base_.data(),
+                    dst,
+                    1, n, n
+                );
+            }
+
+            return *this;
+        }
+
+        // operator*=
+        // - Multiply matrices
+        // - input(s): left m x k and right k x n matrices
+        // - output(s): updated *this
+        // - constraints: square fixed extents or dynamic
+        // - pre: matching inner dimensions and representable arithmetic
+        // - post: replace left operand
+        // - time complexity: O(mkn)
+        // - space complexity: O(mn)
+        constexpr basic_mat& operator*=(const basic_mat& b) requires is_potentially_squared {
+            return set_multiplied(b);
+        }
+
+        // operator*
+        // - Apply a matrix to a vector
+        // - input(s): m x n matrix and length-n vector
+        // - output(s): common-type length-m vector
+        // - constraints: compatible inner extents
+        // - pre: matching inner dimensions and representable arithmetic
+        // - post: operands unchanged
+        // - time complexity: O(mn)
+        // - space complexity: O(m)
+        template <typename U, std::size_t N>
+            requires (has_dynamic_storage || N == std::dynamic_extent || C == N)
+        constexpr auto operator*(const basic_vec<U, N>& v) const {
+            // O(mn) time, O(m) common-type output. Requires n coordinates.
+            if (column_size() != v.size())
+                std::__throw_invalid_argument("linalg: incompatible matrix and vector");
+            using V = basic_vec<std::common_type_t<T, U>, R>;
+            auto out = [&] {
+                if constexpr (has_dynamic_storage) return V(inplace_dynamic_fill, row_size());
+                else return V {};
             }();
-            for (std::size_t i = 0; i < self.row_size(); ++i)
-                for (std::size_t j = 0; j < self.column_size(); ++j)
-                    result[j, i] = self[i, j];
-            return result;
+            for (std::size_t i = 0; i < row_size(); ++i)
+                for (std::size_t j = 0; j < column_size(); ++j)
+                    out[i] += (*this)[i, j] * v[j];
+            return out;
         }
 
-        /// inversed [TODO]
-        /// set_inversed [TODO]
+        // is_square
+        constexpr bool is_square() const noexcept { return row_size() == column_size(); }
 
-        /// determinant
-        // specialized algorithms for determinants
-        constexpr value_type determinant() const noexcept
-            requires (basic_mat::is_always_square() || Store == __linalg::storage_mode::store_dynamic)
-        {
-            if constexpr (!basic_mat::is_always_square())
-                contract_assert(is_square());
-
-            const std::size_t n = row_size();
-
-            // Base cases
-            if (n == 0) return value_type(1);
-            if (n == 1) return m_base_[0, 0];
-            if (n == 2) return m_base_[0, 0] * m_base_[1, 1] - m_base_[0, 1] * m_base_[1, 0];
-            if (n == 3) {
-                return m_base_[0, 0] * m_base_[1, 1] * m_base_[2, 2]
-                     + m_base_[0, 1] * m_base_[1, 2] * m_base_[2, 0]
-                     + m_base_[0, 2] * m_base_[1, 0] * m_base_[2, 1]
-                     - m_base_[0, 2] * m_base_[1, 1] * m_base_[2, 0]
-                     - m_base_[0, 1] * m_base_[1, 0] * m_base_[2, 2]
-                     - m_base_[0, 0] * m_base_[1, 2] * m_base_[2, 1];
-            }
-
-            // General N x N case using the Bareiss algorithm (fraction-free Gaussian elimination)
-            // Complexity: O(n^3). Safe for integral arithmetic without truncation issues.
-            basic_mat temp = *this;
-            value_type sign = 1;
-
-            for (std::size_t k = 0; k < n - 1; ++k) {
-                // Partial pivoting to handle zeros on the diagonal
-                if (temp[k, k] == value_type(0)) {
-                    bool swapped = false;
-                    for (std::size_t i = k + 1; i < n; ++i) {
-                        if (temp[i, k] != value_type(0)) {
-                            // Swap rows
-                            for (std::size_t j = k; j < n; ++j) {
-                                std::swap(temp[k, j], temp[i, j]);
-                            }
-                            sign = -sign;
-                            swapped = true;
-                            break;
-                        }
-                    }
-                    // If the entire column is zero, the determinant is zero
-                    if (!swapped) return value_type(0);
-                }
-
-                // Row elimination
-                for (std::size_t i = k + 1; i < n; ++i) {
-                    for (std::size_t j = k + 1; j < n; ++j) {
-                        temp[i, j] = temp[k, k] * temp[i, j] - temp[i, k] * temp[k, j];
-                        if (k > 0) {
-                            // Exact division; mathematically guaranteed to have no remainder
-                            temp[i, j] /= temp[k - 1, k - 1];
+        // is_zero
+        // - Test zero structure
+        // - output(s): bool
+        // - constraints: signed arithmetic elements
+        // - pre: none
+        // - post: exact comparison, no tolerance
+        // - time complexity: O(mn)
+        // - space complexity: O(1)
+        constexpr bool is_zero() const noexcept {
+            // Keep the common immediate failure cheap. Full SIMD blocks
+            // accelerate long zero prefixes without changing NaN comparisons.
+            const auto n = m_base_.size();
+            std::size_t i = 0;
+            if constexpr (std::same_as<T, float> || std::same_as<T, double>) {
+                if !consteval {
+                    using V = std::simd::vec<T>;
+                    constexpr std::ptrdiff_t width = V::size();
+                    if (n >= 32) {
+                        if (m_base_[0] != 0) return false;
+                        for (; i + width <= n; i += width) {
+                            auto v = std::simd::unchecked_load<V>(m_base_.data() + i, width);
+                            if (std::simd::any_of(v != V(T{}))) return false;
                         }
                     }
                 }
             }
-            return sign * temp[n - 1, n - 1];
+            for (; i < n; ++i)
+                if (m_base_[i] != 0) return false;
+            return true;
         }
 
-        /// trace
-        constexpr value_type trace() const noexcept
-            requires (basic_mat::is_always_square() || Store == __linalg::storage_mode::store_dynamic)
-        {
-            // assume: the matrix is square
-            value_type result {};
-            const auto diagonals = mf_diagonals_();
-            for (std::size_t i = 0; i < diagonals.extent(0); ++i)
-                result += diagonals[i];
-            return result;
+        // is_upper_triangular
+        // - Test upper triangular structure
+        // - output(s): bool
+        // - constraints: signed arithmetic elements
+        // - pre: none
+        // - post: exact comparison, no tolerance
+        // - time complexity: O(mn)
+        // - space complexity: O(1)
+        constexpr bool is_upper_triangular() const noexcept {
+            if (!is_square()) return false;
+            for (std::size_t i = 1; i < row_size(); ++i)
+                for (std::size_t j = 0; j < i; ++j)
+                    if ((*this)[i, j] != 0) return false;
+            return true;
         }
+
+        // is_lower_triangular
+        // - Test lower triangular structure
+        // - output(s): bool
+        // - constraints: signed arithmetic elements
+        // - pre: none
+        // - post: exact comparison, no tolerance
+        // - time complexity: O(mn)
+        // - space complexity: O(1)
+        constexpr bool is_lower_triangular() const noexcept {
+            if (!is_square()) return false;
+            for (std::size_t i = 1; i < row_size(); ++i)
+                for (std::size_t j = 0; j < i; ++j)
+                    if ((*this)[j, i] != 0) return false;
+            return true;
+        }
+
+        // is_triangular
+        // - Test triangular structure
+        // - output(s): bool
+        // - constraints: signed arithmetic elements
+        // - pre: none
+        // - post: exact comparison, no tolerance
+        // - time complexity: O(mn)
+        // - space complexity: O(1)
+        constexpr bool is_triangular() const noexcept {
+            return is_upper_triangular() || is_lower_triangular();
+        }
+
+        // is_diagonal
+        // - Test diagonal structure
+        // - output(s): bool
+        // - constraints: signed arithmetic elements
+        // - pre: none
+        // - post: exact comparison, no tolerance
+        // - time complexity: O(mn)
+        // - space complexity: O(1)
+        constexpr bool is_diagonal() const noexcept {
+            for (std::size_t i = 0; i < row_size(); ++i)
+                for (std::size_t j = 0; j < column_size(); ++j)
+                    if (i != j && (*this)[i, j] != 0) return false;
+            return true;
+        }
+
+        // is_identity
+        // - Test identity structure
+        // - output(s): bool
+        // - constraints: signed arithmetic elements
+        // - pre: none
+        // - post: exact comparison, no tolerance
+        // - time complexity: O(mn)
+        // - space complexity: O(1)
+        constexpr bool is_identity() const noexcept {
+            if (!is_square() || !is_diagonal()) return false;
+            for (std::size_t i = 0; i < row_size(); ++i)
+                if ((*this)[i, i] != 1) return false;
+            return true;
+        }
+
+        // is_symmetric
+        // - Test symmetric structure
+        // - output(s): bool
+        // - constraints: signed arithmetic elements
+        // - pre: none
+        // - post: exact comparison, no tolerance
+        // - time complexity: O(mn)
+        // - space complexity: O(1)
+        constexpr bool is_symmetric() const noexcept {
+            if (!is_square()) return false;
+            for (std::size_t i = 1; i < row_size(); ++i)
+                for (std::size_t j = 0; j < i; ++j)
+                    if ((*this)[i, j] != (*this)[j, i]) return false;
+            return true;
+        }
+
+        // set_applied_each
+        // - Transform entries in row-major order
+        // - input(s): callable f
+        // - output(s): *this by reference
+        // - constraints: f(T&) returns a value convertible to T
+        // - pre: callback preserves storage
+        // - post: each entry replaced by its callback result
+        // - time complexity: O(mn) invocations
+        // - space complexity: O(1)
+        template <typename F>
+            requires std::is_invocable_r_v<T, F&, T&>
+        constexpr basic_mat& set_applied_each(F&& f) {
+            for (auto& x : m_base_)
+                x = gold::invoke(f, x);
+            return *this;
+        }
+
+        // applied_each
+        // - Transform entries in row-major order
+        // - input(s): callable f
+        // - output(s): transformed copy
+        // - constraints: f(T&) returns a value convertible to T
+        // - pre: callback preserves storage
+        // - post: each entry replaced by its callback result
+        // - time complexity: O(mn) invocations
+        // - space complexity: O(mn)
+        template <typename F>
+            requires std::is_invocable_r_v<T, F&, T&>
+        constexpr basic_mat applied_each(F&& f) const {
+            auto copy = *this;
+            copy.set_applied_each(f);
+            return copy;
+        }
+
+        // transposed
+        // - Exchange rows and columns
+        // - output(s): n x m matrix
+        // - constraints: signed arithmetic elements
+        // - pre: none
+        // - post: entry (j, i) equals original (i, j)
+        // - time complexity: O(mn)
+        // - space complexity: O(mn)
+        constexpr auto transposed() const {
+            auto out = s_make_<basic_mat<T, C, R>>(column_size(), row_size());
+            for (std::size_t i = 0; i < row_size(); ++i)
+                for (std::size_t j = 0; j < column_size(); ++j)
+                    out[j, i] = (*this)[i, j];
+            return out;
+        }
+
+        // set_transposed
+        // - Exchange rows and columns
+        // - output(s): *this by reference
+        // - constraints: fixed square or dynamic
+        // - pre: none
+        // - post: entry (j, i) equals original (i, j)
+        // - time complexity: O(mn)
+        // - space complexity: O(1) for square, O(mn) otherwise
+        constexpr basic_mat& set_transposed() requires is_potentially_squared {
+            if constexpr (has_dynamic_storage)
+                if (!is_square()) return *this = transposed();
+            for (std::size_t i = 1; i < row_size(); ++i)
+                for (std::size_t j = 0; j < i; ++j)
+                    std::swap((*this)[i, j], (*this)[j, i]);
+            return *this;
+        }
+
+        // trace
+        // - Sum diagonal entries
+        // - output(s): T
+        // - constraints: fixed square or dynamic
+        // - pre: square with representable partial sums
+        // - post: operands unchanged
+        // - time complexity: O(n)
+        // - space complexity: O(1)
+        constexpr T trace() const requires is_potentially_squared {
+            mf_check_square_();
+            T sum {};
+            for (std::size_t i = 0; i < row_size(); ++i)
+                sum += (*this)[i, i];
+            return sum;
+        }
+
+      private:
+        // s_reduce_
+        // - Eliminate using partial pivoting
+        // - input(s): work matrix, reduction flag and relative tolerance
+        // - output(s): pivot count
+        // - constraints: real work matrix
+        // - pre: finite entries and 0 <= tol < 1
+        // - post: work matrix overwritten
+        // - time complexity: O(mn min(m, n))
+        // - space complexity: O(1)
+        template <typename M>
+        static constexpr std::size_t s_reduce_(M& a, bool reduced, tolerance_type tol) {
+            s_tolerance_(tol);
+            const auto m = a.row_size(), n = a.column_size();
+            long double scale = 0;
+            for (std::size_t i = 0; i < m; ++i)
+                for (std::size_t j = 0; j < n; ++j)
+                    scale = std::max(scale, std::abs(static_cast<long double>(a[i, j])));
+            const auto cutoff = tol * scale;
+            std::size_t r = 0;
+            for (std::size_t j = 0; j < n && r < m; ++j) {
+                auto p = r;
+                for (auto i = r + 1; i < m; ++i)
+                    if (std::abs(a[i, j]) > std::abs(a[p, j])) p = i;
+                if (std::abs(a[p, j]) <= cutoff) {
+                    for (auto i = r; i < m; ++i) a[i, j] = 0;
+                    continue;
+                }
+                if (p != r)
+                    for (auto k = j; k < n; ++k) std::swap(a[p, k], a[r, k]);
+                const auto pivot = a[r, j];
+                if (reduced) {
+                    for (auto k = j + 1; k < n; ++k) a[r, k] /= pivot;
+                    a[r, j] = 1;
+                }
+                for (auto i = reduced ? 0uz : r + 1; i < m; ++i) {
+                    if (i == r) continue;
+                    const auto f = a[i, j] / a[r, j];
+                    a[i, j] = 0;
+                    for (auto k = j + 1; k < n; ++k)
+                        a[i, k] -= f * a[r, k];
+                }
+                ++r;
+            }
+            return r;
+        }
+
+      public:
+        // rank
+        // - Count numerical pivots
+        // - input(s): relative tolerance
+        // - output(s): pivot count
+        // - constraints: signed arithmetic elements
+        // - pre: finite entries and 0 <= tol < 1
+        // - post: source unchanged
+        // - time complexity: O(mn min(m, n))
+        // - space complexity: O(mn)
+        constexpr std::size_t rank(tolerance_type tol = default_tolerance) const {
+            mf_check_finite_();
+            basic_mat<real_type, R, C> a(*this);
+            return s_reduce_(a, false, tol);
+        }
+
+        // row_echelon
+        // - Compute row-echelon form
+        // - input(s): relative tolerance
+        // - output(s): real_type matrix
+        // - constraints: signed arithmetic elements
+        // - pre: finite entries and 0 <= tol < 1
+        // - post: source unchanged
+        // - time complexity: O(mn min(m, n))
+        // - space complexity: O(mn)
+        constexpr auto row_echelon(tolerance_type tol = default_tolerance) const {
+            mf_check_finite_();
+            basic_mat<real_type, R, C> a(*this);
+            s_reduce_(a, false, tol);
+            return a;
+        }
+
+        // reduced_row_echelon
+        // - Compute reduced row-echelon form
+        // - input(s): relative tolerance
+        // - output(s): real_type matrix
+        // - constraints: signed arithmetic elements
+        // - pre: finite entries and 0 <= tol < 1
+        // - post: source unchanged
+        // - time complexity: O(mn min(m, n))
+        // - space complexity: O(mn)
+        constexpr auto reduced_row_echelon(tolerance_type tol = default_tolerance) const {
+            mf_check_finite_();
+            basic_mat<real_type, R, C> a(*this);
+            s_reduce_(a, true, tol);
+            return a;
+        }
+
+      private:
+        // s_minor_
+        // - Evaluate one fraction-free elimination update
+        // - input(s): a, b, c, d and divisor
+        // - output(s): (a * d - b * c) / divisor in T
+        // - constraints: signed integer T
+        // - pre: nonzero exact divisor
+        // - post: checked overflow throws overflow_error
+        // - time complexity: O(1)
+        // - space complexity: O(1)
+        static constexpr T s_minor_(T a, T b, T c, T d, T divisor) requires std::integral<T> {
+            // Two signed w-bit products differ by less than 2^(2w - 1).
+            // A 64-bit division is enough for elements through 32 bits.
+            using W = std::conditional_t<(sizeof(T) <= 4), long long, gold::int128_t>;
+            W numerator {};
+            if constexpr (sizeof(T) < sizeof(W))
+                numerator = W(a) * d - W(b) * c;
+            else {
+                W left {}, right {};
+                if (__builtin_mul_overflow(a, d, &left) ||
+                    __builtin_mul_overflow(b, c, &right) ||
+                    __builtin_sub_overflow(left, right, &numerator) ||
+                    (divisor == -1 && numerator == std::numeric_limits<W>::lowest()))
+                    std::__throw_overflow_error("linalg: determinant intermediate overflow");
+            }
+            W value = divisor == 1 ? numerator : numerator / divisor;
+            if (value < std::numeric_limits<T>::lowest() || value > std::numeric_limits<T>::max())
+                std::__throw_overflow_error("linalg: Bareiss overflow");
+            return T(value);
+        }
+
+        // s_det_eliminate_
+        // - Eliminate a square work matrix and track row permutation parity
+        // - input(s): writable row-major buffer a and order n
+        // - output(s): determinant in T
+        // - constraints: signed arithmetic elements
+        // - pre: n >= 3 and a contains n * n finite entries
+        // - post: buffer contents unspecified, overflow in checked minors throws
+        // - time complexity: O(n^3)
+        // - space complexity: O(1)
+        static constexpr T s_det_eliminate_(T* a, std::size_t n) {
+            T sign = 1, prev = 1;
+            for (std::size_t k = 0; k + 1 < n; ++k) {
+                auto* pivot = a + k * n;
+                auto* best = pivot;
+                if constexpr (std::integral<T>) {
+                    // Bareiss needs only a nonzero pivot for exact division.
+                    while (!best[k]) {
+                        best += n;
+                        if (best == a + n * n) return 0;
+                    }
+                } else {
+                    T magnitude = std::abs(pivot[k]);
+                    for (auto i = k + 1; i < n; ++i) {
+                        const T candidate = std::abs(a[i * n + k]);
+                        if (candidate > magnitude) {
+                            magnitude = candidate;
+                            best = a + i * n;
+                        }
+                    }
+                    if (!magnitude) return 0;
+                }
+                if (best != pivot) {
+                    for (auto j = k; j < n; ++j) std::swap(best[j], pivot[j]);
+                    sign = -sign;
+                }
+                for (auto i = k + 1; i < n; ++i) {
+                    T* __restrict__ row = a + i * n;
+                    if constexpr (std::integral<T>) {
+                        if (!row[k] && pivot[k] == prev) continue;
+                        for (auto j = k + 1; j < n; ++j)
+                            row[j] = s_minor_(pivot[k], pivot[j], row[k], row[j], prev);
+                    } else {
+                        const T factor = row[k] / pivot[k];
+                        for (auto j = k + 1; j < n; ++j)
+                            row[j] -= factor * pivot[j];
+                    }
+                }
+                if constexpr (std::integral<T>) prev = pivot[k];
+                else sign *= pivot[k];
+            }
+            if constexpr (std::integral<T>)
+                if (sign < 0 && a[n * n - 1] == std::numeric_limits<T>::lowest())
+                    std::__throw_overflow_error("linalg: determinant overflow");
+            return sign * a[n * n - 1];
+        }
+
+      public:
+        // determinant
+        // - Use Bareiss elimination for integers and partial pivoting for reals
+        // - output(s): determinant in T
+        // - constraints: fixed square or dynamic
+        // - pre: finite square matrix
+        // - post: input unchanged, checked integer overflow throws overflow_error
+        // - time complexity: O(n^3)
+        // - space complexity: O(n^2)
+        // Orders 1 and 2 take O(1). Triangular inputs take O(n^2) time and O(1) extra space.
+        constexpr T determinant() const requires is_potentially_squared {
+            mf_check_square_();
+            const auto n = row_size();
+            if (!n) return 1;
+            if (n == 1) return m_base_[0];
+            if (n == 2) {
+                const auto* x = m_base_.data();
+                if constexpr (std::integral<T>)
+                    return s_minor_(x[0], x[1], x[2], x[3], 1);
+                else {
+                    // Pivot before dividing to avoid forming two large products.
+                    if (std::abs(x[2]) > std::abs(x[0]))
+                        return -x[2] * (x[1] - (x[0] / x[2]) * x[3]);
+                    if (!x[0]) return 0;
+                    return x[0] * (x[3] - (x[2] / x[0]) * x[1]);
+                }
+            }
+            if (is_triangular()) {
+                for (std::size_t i = 0; i < n; ++i)
+                    if (!(*this)[i, i]) return 0;
+                T product = 1;
+                for (std::size_t i = 0; i < n; ++i) {
+                    if constexpr (std::integral<T>) {
+                        if (__builtin_mul_overflow(product, (*this)[i, i], &product))
+                            std::__throw_overflow_error("linalg: determinant overflow");
+                    } else product *= (*this)[i, i];
+                }
+                return product;
+            }
+            if constexpr (has_dynamic_storage) {
+                // Small runtime shapes avoid a heap allocation.
+                if (n <= 4) {
+                    T local[16];
+                    for (std::size_t i = 0; i < size(); ++i) local[i] = m_base_[i];
+                    return s_det_eliminate_(local, n);
+                }
+            }
+            auto work = m_base_;
+            return s_det_eliminate_(work.data(), n);
+        }
+
+        // solve
+        // - Solve A X = rhs
+        // - input(s): n x p matrix
+        // - output(s): promoted solution with RHS shape
+        // - constraints: fixed square or dynamic
+        // - pre: finite nonsingular square input and compatible RHS
+        // - post: zero pivot throws domain_error
+        // - time complexity: O(n^3 + n^2 p)
+        // - space complexity: O(n^2 + np)
+        template <typename U, std::size_t P, std::size_t Q>
+            requires (is_potentially_squared && (has_dynamic_storage || P == R || P == std::dynamic_extent))
+        constexpr auto solve(const basic_mat<U, P, Q>& rhs) const {
+            mf_check_square_();
+            const auto n = row_size();
+            if (rhs.row_size() != n)
+                std::__throw_invalid_argument("linalg: incompatible RHS");
+            using F = std::common_type_t<real_type, U>;
+            basic_mat<F, R, C> a(*this);
+            basic_mat<F, P, Q> x(rhs);
+            for (std::size_t k = 0; k < n; ++k) {
+                auto p = k;
+                for (auto i = k + 1; i < n; ++i)
+                    if (std::abs(a[i, k]) > std::abs(a[p, k])) p = i;
+                if (!a[p, k]) std::__throw_domain_error("linalg: singular matrix");
+                if (p != k) {
+                    for (auto j = k; j < n; ++j) std::swap(a[k, j], a[p, j]);
+                    for (std::size_t j = 0; j < x.column_size(); ++j) std::swap(x[k, j], x[p, j]);
+                }
+                const auto pivot = a[k, k];
+                for (auto j = k; j < n; ++j) a[k, j] /= pivot;
+                for (std::size_t j = 0; j < x.column_size(); ++j) x[k, j] /= pivot;
+                for (std::size_t i = 0; i < n; ++i) {
+                    if (i == k) continue;
+                    const auto f = a[i, k];
+                    for (auto j = k; j < n; ++j) a[i, j] -= f * a[k, j];
+                    for (std::size_t j = 0; j < x.column_size(); ++j) x[i, j] -= f * x[k, j];
+                }
+            }
+            return x;
+        }
+
+        // solve
+        // - Solve A X = rhs
+        // - input(s): length-n vector
+        // - output(s): promoted solution with RHS shape
+        // - constraints: fixed square or dynamic
+        // - pre: finite nonsingular square input and compatible RHS
+        // - post: zero pivot throws domain_error
+        // - time complexity: O(n^3)
+        // - space complexity: O(n^2)
+        template <typename U, std::size_t N>
+            requires (is_potentially_squared && (has_dynamic_storage || N == R || N == std::dynamic_extent))
+        constexpr auto solve(const basic_vec<U, N>& rhs) const {
+            using F = std::common_type_t<real_type, U>;
+            using Column = basic_mat<F, N, N == std::dynamic_extent ? std::dynamic_extent : 1>;
+            auto b = s_make_<Column>(rhs.size(), 1);
+            for (std::size_t i = 0; i < rhs.size(); ++i)
+                b[i, 0] = rhs[i];
+            auto x = solve(b);
+            basic_vec<F, N> out(rhs);
+            for (std::size_t i = 0; i < rhs.size(); ++i)
+                out[i] = x[i, 0];
+            return out;
+        }
+
+        // inversed
+        // - Compute the inverse by solving against identity
+        // - output(s): real_type matrix
+        // - constraints: fixed square or dynamic
+        // - pre: finite nonsingular square input
+        // - post: zero pivot throws domain_error
+        // - time complexity: O(n^3)
+        // - space complexity: O(n^2)
+        constexpr auto inversed() const requires is_potentially_squared {
+            using M = basic_mat<real_type, R, C>;
+            mf_check_square_();
+            if constexpr (has_dynamic_storage) return solve(M::identity(row_size()));
+            else return solve(M::identity());
+        }
+
+        // set_inversed
+        // - Compute the inverse by solving against identity
+        // - output(s): *this by reference
+        // - constraints: floating-point square storage
+        // - pre: finite nonsingular square input
+        // - post: replace only after success
+        // - time complexity: O(n^3)
+        // - space complexity: O(n^2)
+        constexpr basic_mat& set_inversed() requires (is_potentially_squared && std::floating_point<T>) {
+            return *this = inversed();
+        }
+
+      private:
+        using Work = std::vector<long double>;
+
+        // s_tolerance_
+        // - Validate a relative tolerance
+        // - input(s): tol
+        // - constraints: tolerance_type
+        // - pre: none
+        // - post: throws invalid_argument outside [0, 1)
+        // - time complexity: O(1)
+        // - space complexity: O(1)
+        static constexpr void s_tolerance_(tolerance_type tol) {
+            if (!(tol >= 0 && tol < 1))
+                std::__throw_invalid_argument("linalg: invalid tolerance");
+        }
+
+        // mf_check_finite_
+        // - Check for nonfinite entries
+        // - constraints: signed arithmetic elements
+        // - pre: none
+        // - post: nonfinite entries throw domain_error
+        // - time complexity: O(mn)
+        // - space complexity: O(1)
+        constexpr void mf_check_finite_() const {
+            if constexpr (std::floating_point<T>)
+                for (auto x : m_base_)
+                    if (!std::isfinite(x))
+                        std::__throw_domain_error("linalg: expected finite entries");
+        }
+
+        // s_sylvester_rank_
+        // - Compute rank of X -> AX - XB
+        // - input(s): A, B and tolerance
+        // - output(s): numerical rank
+        // - constraints: signed arithmetic elements
+        // - pre: finite square matrices of equal order and valid tolerance
+        // - post: operands unchanged
+        // - time complexity: O(n^6)
+        // - space complexity: O(n^4)
+        static constexpr std::size_t s_sylvester_rank_(const basic_mat& a, const basic_mat& b,
+                                                       tolerance_type tol) {
+            const auto n = a.row_size(), d = a.size();
+            Work m(__linalg::checked_size(d, d));
+            long double scale = 0;
+            for (std::size_t i = 0; i < n; ++i)
+                for (std::size_t j = 0; j < n; ++j) {
+                    auto row = (i * n + j) * d;
+                    for (std::size_t k = 0; k < n; ++k) {
+                        m[row + k * n + j] += a[i, k];
+                        m[row + i * n + k] -= b[k, j];
+                    }
+                }
+            for (auto x : m) scale = std::max(scale, std::abs(x));
+            std::size_t r = 0;
+            for (std::size_t j = 0; j < d && r < d; ++j) {
+                auto p = r;
+                for (auto i = r + 1; i < d; ++i)
+                    if (std::abs(m[i * d + j]) > std::abs(m[p * d + j])) p = i;
+                if (std::abs(m[p * d + j]) <= tol * scale) continue;
+                for (auto k = j; k < d; ++k) std::swap(m[p * d + k], m[r * d + k]);
+                for (auto i = r + 1; i < d; ++i) {
+                    auto f = m[i * d + j] / m[r * d + j];
+                    if (f)
+                        for (auto k = j; k < d; ++k)
+                            m[i * d + k] -= f * m[r * d + k];
+                }
+                ++r;
+            }
+            return r;
+        }
+
+        // mf_trace_form_
+        // - Test definiteness of the real trace form
+        // - input(s): strict flag and relative tolerance
+        // - output(s): numerical bool
+        // - constraints: signed arithmetic elements
+        // - pre: finite entries and 0 <= tol < 1
+        // - post: nonsquare matrices give false
+        // - time complexity: O(n^4)
+        // - space complexity: O(n^3)
+        constexpr bool mf_trace_form_(bool strict, tolerance_type tol) const {
+            s_tolerance_(tol);
+            if (!is_square() || !size()) return false;
+            mf_check_finite_();
+            if (is_symmetric() || (!strict && is_triangular())) return true;
+            const auto n = row_size(), d = size();
+            Work a(m_base_.begin(), m_base_.end()), v(d);
+            long double scale = 0;
+            for (std::size_t i = 0; i < n; ++i) a[i * n + i] -= m_base_[0];
+            for (auto x : a) scale = std::max(scale, std::abs(x));
+            if (!scale) return true;
+            for (auto& x : a) x /= scale;
+            for (std::size_t i = 0; i < n; ++i) v[i * n + i] = 1;
+            std::vector<Work> basis;
+            while (basis.size() < n) {
+                for (int pass = 0; pass < 2; ++pass)
+                    for (const auto& q : basis) {
+                        long double f = 0;
+                        for (std::size_t i = 0; i < d; ++i) f += q[i] * v[i];
+                        for (std::size_t i = 0; i < d; ++i) v[i] -= f * q[i];
+                    }
+                long double norm = 0;
+                for (auto x : v) norm += x * x;
+                norm = std::sqrt(norm);
+                if (norm <= tol) break;
+                for (auto& x : v) x /= norm;
+                basis.push_back(v);
+                if (basis.size() == n) break;
+                std::fill(v.begin(), v.end(), 0);
+                for (std::size_t i = 0; i < n; ++i)
+                    for (std::size_t k = 0; k < n; ++k)
+                        for (std::size_t j = 0; j < n; ++j)
+                            v[i * n + j] += a[i * n + k] * basis.back()[k * n + j];
+            }
+            const auto m = basis.size();
+            Work g(m * m);
+            for (std::size_t p = 0; p < m; ++p)
+                for (std::size_t q = 0; q < m; ++q)
+                    for (std::size_t i = 0; i < n; ++i)
+                        for (std::size_t j = 0; j < n; ++j)
+                            g[p * m + q] += basis[p][i * n + j] * basis[q][j * n + i];
+            for (std::size_t k = 0; k < m; ++k) {
+                auto p = k;
+                for (auto i = k + 1; i < m; ++i)
+                    if (g[i * m + i] > g[p * m + p]) p = i;
+                if (g[p * m + p] <= tol) {
+                    if (strict) return false;
+                    for (auto i = k; i < m; ++i)
+                        for (auto j = k; j < m; ++j)
+                            if (std::abs(g[i * m + j]) > tol) return false;
+                    return true;
+                }
+                for (auto i = k; i < m; ++i) std::swap(g[k * m + i], g[p * m + i]);
+                for (auto i = k; i < m; ++i) std::swap(g[i * m + k], g[i * m + p]);
+                for (auto i = k + 1; i < m; ++i)
+                    for (auto j = k + 1; j < m; ++j)
+                        g[i * m + j] -= g[i * m + k] * g[k * m + j]/g[k * m + k];
+            }
+            return true;
+        }
+
+      public:
+        static constexpr tolerance_type predicate_tolerance = 1e-12L;
+
+        // is_triangularizable
+        // - Test triangularizability over the reals
+        // - input(s): relative tolerance
+        // - output(s): numerical bool
+        // - constraints: signed arithmetic elements
+        // - pre: finite entries and 0 <= tol < 1
+        // - post: nonsquare matrices give false
+        // - time complexity: O(n^4)
+        // - space complexity: O(n^3)
+        constexpr bool is_triangularizable(tolerance_type tol = predicate_tolerance) const {
+            return mf_trace_form_(false, tol);
+        }
+
+        // is_diagonalizable
+        // - Test diagonalizability over the reals
+        // - input(s): relative tolerance
+        // - output(s): numerical bool
+        // - constraints: signed arithmetic elements
+        // - pre: finite entries and 0 <= tol < 1
+        // - post: nonsquare matrices give false
+        // - time complexity: O(n^4)
+        // - space complexity: O(n^3)
+        constexpr bool is_diagonalizable(tolerance_type tol = predicate_tolerance) const {
+            return mf_trace_form_(true, tol);
+        }
+
+        // is_similar
+        // - Compare Sylvester nullities
+        // - input(s): second matrix and relative tolerance
+        // - output(s): numerical bool
+        // - constraints: signed arithmetic elements
+        // - pre: finite entries and 0 <= tol < 1
+        // - post: nonsquare matrices give false
+        // - time complexity: O(n^6)
+        // - space complexity: O(n^4)
+        constexpr bool is_similar(const basic_mat& b, tolerance_type tol = predicate_tolerance) const {
+            s_tolerance_(tol);
+            if (!size() || !is_square() || !b.is_square() || size() != b.size()) return false;
+            mf_check_finite_();
+            b.mf_check_finite_();
+            if (*this == b) return true;
+            // The corresponding nullities are inner products of Jordan
+            // block-count profiles. Equality below tests zero squared distance.
+            return s_sylvester_rank_(*this, *this, tol) + s_sylvester_rank_(b, b, tol)
+                == 2 * s_sylvester_rank_(*this, b, tol);
+        }
+
+        // TODO: eigenvalues and eigenvectors in a later release.
     };
 
 } // namespace gold::inline preview::math::linalg
