@@ -7,5 +7,6 @@
 #define __GOLD_NUMERIC
 
 #include <gold/bits/numeric/integer_division.hpp>
+#include <gold/bits/numeric/round_multiple.hpp>
 
 #endif // __GOLD_NUMERIC
