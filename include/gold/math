@@ -7,6 +7,7 @@
 #define __GOLD_MATH
 
 #include <gold/bits/numeric/interval.hpp>
+#include <gold/bits/numeric/interval_ops.hpp>
 #include <gold/bits/numeric/math_int.hpp>
 #include <gold/bits/numeric/math_ranges.hpp>
 #include <gold/bits/numeric/numbers.hpp>

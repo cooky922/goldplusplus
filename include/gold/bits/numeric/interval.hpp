@@ -209,6 +209,11 @@ namespace gold::math {
     // represents closed interval [first, last]
     template <typename T>
     struct closed_interval {
+        using value_type = T;
+
+        static constexpr bool first_closed = true;
+        static constexpr bool last_closed = true;
+
         T first;
         T last;
 
@@ -233,6 +238,11 @@ namespace gold::math {
     // represents open interval (first, last)
     template <typename T>
     struct open_interval {
+        using value_type = T;
+
+        static constexpr bool first_closed = false;
+        static constexpr bool last_closed = false;
+
         T first;
         T last;
 
@@ -254,6 +264,11 @@ namespace gold::math {
     // represents half left open interval (first, last]
     template <typename T>
     struct left_open_interval {
+        using value_type = T;
+
+        static constexpr bool first_closed = false;
+        static constexpr bool last_closed = true;
+
         T first;
         T last;
 
@@ -275,6 +290,11 @@ namespace gold::math {
     // represents half right open interval [first, last)
     template <typename T>
     struct right_open_interval {
+        using value_type = T;
+
+        static constexpr bool first_closed = true;
+        static constexpr bool last_closed = false;
+
         T first;
         T last;
 
