@@ -44,7 +44,7 @@
   + gold::inplace_vector [/]
 + <gold/preview/canvas> [+]
 + <gold/preview/os> [+]
-+ <gold/preview/linalg> [+]
++ <gold/linalg> [stable]
 + <gold/preview/stats> [+]
 
 + gold::aggregate_field_size[_v]

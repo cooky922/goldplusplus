@@ -1,0 +1,18 @@
+// <gold/linalg> - gold++ library
+
+// Copyright (C) [ 2021 - 2026 ] - present Desmond Gold
+
+#pragma once
+#ifndef __GOLD_LINALG
+#define __GOLD_LINALG
+
+#include <gold/bits/linalg/fwd.hpp>
+#include <gold/bits/linalg/helpers.hpp>
+#include <gold/bits/linalg/kernels.hpp>
+#include <gold/bits/linalg/algorithms.hpp>
+#include <gold/bits/linalg/vector.hpp>
+#include <gold/bits/linalg/matrix.hpp>
+#include <gold/bits/linalg/transform.hpp>
+#include <gold/bits/linalg/projection.hpp>
+
+#endif // __GOLD_LINALG

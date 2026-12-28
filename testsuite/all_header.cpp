@@ -19,6 +19,7 @@
 #include <gold/invocable_traits>
 #include <gold/iterator>
 #include <gold/lazy>
+#include <gold/linalg>
 #include <gold/math>
 #include <gold/mdarray>
 #include <gold/mdspan>

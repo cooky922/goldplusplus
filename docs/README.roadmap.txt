@@ -23,9 +23,6 @@ Current Development | TODO
 | [gold++.canvas]
   + improve: <gold/preview/canvas>
 
-| [gold++.numeric.math.linalg]
-  + add: <gold/preview/linalg>
-
 | [gold++.utility.memory]
   + modify: <gold/memory>
     + add: constexpr gold::shared_ptr and gold::weak_ptr

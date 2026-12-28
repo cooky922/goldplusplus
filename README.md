@@ -42,6 +42,14 @@ A successful build will generate the following files in the `lib/` directory:
 * `libgold++.a`: The compiled static archive, ready to be linked into your executables.
 * `libgold++_sym.txt`: A dumped list of the library's symbols.
 
+### Linear algebra
+
+Include `<gold/linalg>` for the stable, header-only linear algebra API. The
+implementation namespace is `gold::math::linalg`, with `gold::linalg` as its
+shortcut. Replace preview header includes and preview-qualified names in
+consumers. Rebuild affected binaries because the namespace move can change
+mangled names.
+
 ### Cleaning Up
 To remove all compiled object files (`.o`), intermediate files, and the generated library so you can start fresh, run:
 ```bash

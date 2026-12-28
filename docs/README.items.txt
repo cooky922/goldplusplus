@@ -264,6 +264,12 @@ List of Items in Each Header
 <gold/lazy>
     | gold::lazy
 
+<gold/linalg>
+    | gold::math::linalg (also gold::linalg)
+    | basic_vec, basic_mat, basic_transform
+    | Vector and matrix arithmetic, mdspan output operations, affine transforms and projections
+    | Header-only. Rebuild consumers after migrating from the preview header.
+
 <gold/math>
     | gold::math::midpoint
     | gold::math::signum
