@@ -28,6 +28,8 @@ CXX_COMPILE_COMMON := $(CXX_COMPILER) $(CXX_COMPILE_FLAGS) $(CXX_VERSION) $(DEFI
 
 SRC := $(wildcard src/*.cpp)
 OBJ := $(patsubst src/%.cpp,lib/%.o,$(SRC))
+API_TEST_SRC := $(wildcard testsuites/*/*.cpp)
+API_TESTS := $(API_TEST_SRC:.cpp=.test)
 
 # Default Target: build and clean
 all: rebuild clean
@@ -78,4 +80,17 @@ rebuild: reset build clean
 # Build
 build: lib/libgold++.a lib/libgold++_sym.txt clean
 
-.PHONY: all build rebuild reset clean
+# Discover and run standalone API tests.
+test: $(API_TESTS) test-contracts
+
+test-contracts: testsuites/numeric.contracts/violations.test
+	$(eval contract_cases := $(shell "./testsuites/numeric.contracts/violations.exe" --list))
+	$(if $(contract_cases),,$(error Contract violation cases are unavailable))
+	$(foreach case,$(contract_cases),$(shell "./testsuites/numeric.contracts/violations.exe" $(case))$(if $(filter 42,$(.SHELLSTATUS)),,$(error Contract violation case $(case) failed with exit status $(.SHELLSTATUS))))
+	@echo Contract violation cases passed
+
+$(API_TESTS): %.test: %.cpp
+	$(CXX_COMPILE_COMMON) -fno-exceptions -Wextra -O2 "$<" -o "$*.exe"
+	"./$*.exe"
+
+.PHONY: all build rebuild reset clean test test-contracts $(API_TESTS)
