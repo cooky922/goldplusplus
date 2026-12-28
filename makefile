@@ -15,7 +15,9 @@ GOLDLIB_DIR   := $(subst \,/,$(GOLDLIB_DIR))
 CXX_COMPILER := g++
 CXX_LINKER   := ar
 CXX_VERSION  := -std=gnu++29
-CXX_COMPILE_FLAGS := -ffold-simple-inlines \
+# This MinGW snapshot supports terminating contracts without linking a handler in quick_enforce mode.
+CXX_CONTRACT_FLAGS := -fcontracts -fcontract-evaluation-semantic=quick_enforce
+CXX_COMPILE_FLAGS := $(CXX_CONTRACT_FLAGS) -ffold-simple-inlines \
                      -fconstexpr-fp-except \
                      -pedantic -Wall -m64
 DEFINES      :=
