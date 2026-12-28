@@ -1,6 +1,6 @@
 // <gold/basic_types> - gold++ library
 
-// Copyright (C) [ 2021 - 2023 ] - present Desmond Gold
+// Copyright (C) [ 2021 - 2026 ] - present Desmond Gold
 
 #pragma once
 #ifndef __GOLD_BASIC_TYPES
@@ -33,6 +33,13 @@ namespace gold {
     using uint128_t  = unsigned __int128;
     using uintmin_t  = gold::uint8_t;
     using uintmax_t  = gold::uint128_t;
+
+    //// bit-precise integers
+    template <std::size_t N>
+    using bit_int = _BitInt(N);
+
+    template <std::size_t N>
+    using bit_uint = unsigned _BitInt(N);
 
     //// floating points [ radix-2 ]
     using float16x_t  = decltype(0.0f16);
