@@ -6,6 +6,6 @@
 #ifndef __GOLD_NUMERIC
 #define __GOLD_NUMERIC
 
-// nothing so far
+#include <gold/bits/numeric/integer_division.hpp>
 
 #endif // __GOLD_NUMERIC
