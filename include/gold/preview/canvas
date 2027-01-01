@@ -37,6 +37,8 @@
 #include <string_view>
 #include <span>
 
+#include <gold/bits/canvas/geometry.hpp>
+
 namespace gold::inline preview::canvas {
 
     // TODO:
@@ -47,125 +49,25 @@ namespace gold::inline preview::canvas {
     // + figures
     // + attributes
 
-    /// canvas::basic_position
-    template <typename T>
-    struct basic_position {
-        using value_type = T;
+    /// canvas::basic_point [defined in bits header]
+    /// canvas::point
+    using point = basic_point <std::size_t>;
 
-        T x;
-        T y;
+    /// canvas::basic_offset [defined in bits header]
+    /// canvas::offset
+    using offset = basic_offset <std::ptrdiff_t>;
 
-        friend constexpr bool operator==(basic_position, basic_position) noexcept = default;
-        friend constexpr std::strong_ordering operator<=>(basic_position, basic_position) noexcept = default;
-    };
+    /// canvas::basic_extent [defined in bits header]
+    /// canvas::extent
+    using extent = basic_extent <std::size_t>;
 
-    /// canvas::position
-    using position = basic_position <std::size_t>;
+    /// canvas::basic_rect [defined in bits header]
+    /// canvas::rect
+    using rect = basic_rect <std::size_t>;
 
-    /// canvas::basic_size
-    template <typename T>
-    struct basic_size {
-        using value_type = T;
-
-        T width;
-        T height;
-
-        friend constexpr bool operator==(basic_size, basic_size) noexcept = default;
-        friend constexpr std::strong_ordering operator<=>(basic_size, basic_size) noexcept = default;
-    };
-
-    /// canvas::size
-    using size = basic_size <std::size_t>;
-
-    /// canvas::basic_region
-    template <typename T>
-    struct basic_region {
-        using value_type    = T;
-        using position_type = basic_position<T>;
-        using size_type     = basic_size<T>;
-
-        // base position is at top-left
-        basic_position<T> base_position;
-        basic_size<T> size;
-
-        constexpr bool empty() const noexcept {
-            return size.width == 0 || size.height == 0;
-        }
-
-        constexpr explicit operator bool() const noexcept {
-            return !empty();
-        }
-
-        // temporary names
-        constexpr basic_position<T> top_left_position() const noexcept
-        { return {.x = base_position.x, .y = base_position.y}; }
-        constexpr basic_position<T> top_right_position() const noexcept
-        { return {.x = base_position.x + size.width, .y = base_position.y}; }
-        constexpr basic_position<T> bottom_left_position() const noexcept
-        { return {.x = base_position.x, .y = base_position.y + size.height}; }
-        constexpr basic_position<T> bottom_right_position() const noexcept
-        { return {.x = base_position.x + size.width, .y = base_position.y + size.height}; }
-
-        constexpr auto corners() const noexcept {
-            struct return_type {
-                T top;    // y-component top-left
-                T left;   // x-component top-left
-                T bottom; // y-component bottom-right
-                T right;  // x-component bottom-right
-            };
-            const auto [left, top]     = top_left_position();
-            const auto [right, bottom] = bottom_right_position();
-            return return_type {
-                .top    = top,
-                .left   = left,
-                .bottom = bottom,
-                .right  = right
-            };
-        }
-
-        constexpr bool contains(basic_position<T> pos) const noexcept {
-            const auto [top, left, bottom, right] = corners();
-            return left <= pos.x && pos.x <= right &&
-                   top  <= pos.y && pos.y <= bottom;
-        }
-
-        constexpr basic_region<T> intersection_with(basic_region<T> other) const noexcept {
-            // TODO: validate
-
-            const auto [top, left, bottom, right] = corners();
-            const auto [other_top, other_left, other_bottom, other_right] = other.corners();
-
-            if (left >= other_right ||
-                other_left >= right ||
-                top >= other_bottom ||
-                other_top >= bottom)
-                return {};
-
-            const auto common_left   = __algo::max_element({left, other_left});
-            const auto common_top    = __algo::max_element({top, other_top});
-            const auto common_right  = __algo::min_element({right, other_right});
-            const auto common_bottom = __algo::min_element({bottom, other_bottom});
-
-            return {
-                .base_position {
-                    .x = common_left,
-                    .y = common_top,
-                },
-                .size {
-                    .width = common_right - common_left,
-                    .height = common_bottom - common_top,
-                }
-            };
-        }
-
-        constexpr bool intersects_with(basic_region<T> other) const noexcept
-        { return !intersection_with(other).empty(); }
-
-        friend constexpr bool operator==(basic_region, basic_region) noexcept = default;
-    };
-
-    /// canvas::region
-    using region = basic_region <std::size_t>;
+    /// canvas::basic_insets [defined in bits header]
+    /// canvas::insets
+    using insets = basic_insets <std::size_t>;
 
     /// canvas::angle
     struct angle {
@@ -816,7 +718,7 @@ namespace gold::inline preview::canvas {
 
       public:
         /// create
-        static constexpr image create (canvas::size dimension, canvas::color c) noexcept {
+        static constexpr image create (canvas::extent dimension, canvas::color c) noexcept {
             if (dimension.width && dimension.height) {
                 image result;
                 result.m_width_ = dimension.width;
@@ -948,8 +850,8 @@ namespace gold::inline preview::canvas {
         }
 
         /// size
-        constexpr canvas::size size() const noexcept {
-            return canvas::size { m_width_, m_height_ };
+        constexpr canvas::extent size() const noexcept {
+            return canvas::extent { m_width_, m_height_ };
         }
 
         /// as_canvas_view
@@ -964,7 +866,7 @@ namespace gold::inline preview::canvas {
 
         /// get_pixel
         // represented by color
-        constexpr canvas::color get_pixel(canvas::position pos) const noexcept {
+        constexpr canvas::color get_pixel(canvas::point pos) const noexcept {
             // TODO: replace with gold::mdspan operations + SIMD
             const std::byte* pixel_ptr = &m_pixels_[(pos.x + pos.y * m_width_) * 4];
             if consteval {
@@ -980,7 +882,7 @@ namespace gold::inline preview::canvas {
         }
 
         /// set_pixel
-        constexpr void set_pixel(canvas::position pos, canvas::color new_color) noexcept {
+        constexpr void set_pixel(canvas::point pos, canvas::color new_color) noexcept {
             // TODO: replace with gold::mdspan operations + SIMD
             if (m_pixels_.empty())
                 return;
@@ -1086,7 +988,7 @@ namespace gold::inline preview::canvas {
         image& rotate_right() noexcept;
 
         /// crop
-        image& crop(canvas::region) noexcept;
+        image& crop(canvas::rect region) noexcept;
     };
 
     /// canvas::image_view
@@ -1127,8 +1029,8 @@ namespace gold::inline preview::canvas {
         }
 
         /// size
-        constexpr canvas::size size() const noexcept {
-            return canvas::size { m_width_, m_height_ };
+        constexpr canvas::extent size() const noexcept {
+            return canvas::extent { m_width_, m_height_ };
         }
 
         /// as_canvas_view
